@@ -1,3 +1,5 @@
+import { useGT } from "gt-react";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ClockIcon, GaugeIcon, HashIcon } from "lucide-react";
 import { type ChatMessage } from "../../types";
 
@@ -55,23 +57,29 @@ function parseMessageStats(message: ChatMessage): ParsedLocalStats | null {
  * in the assistant message footer (kept in its own file for clean upstream rebases).
  */
 export function LocalModelStatsBadge({ message }: { readonly message: ChatMessage }) {
+  const gt = useGT();
   const stats = parseMessageStats(message);
   if (!stats) return null;
 
   const prefix = stats.exact ? "" : "~";
+  const backend = stats.backend;
+  const description = stats.exact
+    ? backend
+      ? gt`Exact local inference stats (${{ backend }})`
+      : gt`Exact local inference stats`
+    : gt`Estimated from message length and stream duration`;
+  const tokens = prefix + stats.tokens;
+  const speed = prefix + stats.tokensPerSec.toFixed(2);
   return (
-    <span
-      className="text-muted-foreground inline-flex items-center gap-2.5 text-xs tabular-nums"
-      title={
-        stats.exact
-          ? `Exact local inference stats${stats.backend ? ` (${stats.backend})` : ""}`
-          : "Estimated from message length and stream duration"
+    <SharedTooltipTrigger
+      label={description}
+      render={
+        <span className="text-muted-foreground inline-flex items-center gap-2.5 text-xs tabular-nums" />
       }
     >
       <span className="inline-flex items-center gap-1">
         <HashIcon className="size-3 opacity-75" />
-        {prefix}
-        {stats.tokens} tokens
+        {gt`${{ tokens }} tokens`}
       </span>
       <span className="inline-flex items-center gap-1">
         <ClockIcon className="size-3 opacity-75" />
@@ -79,9 +87,8 @@ export function LocalModelStatsBadge({ message }: { readonly message: ChatMessag
       </span>
       <span className="inline-flex items-center gap-1">
         <GaugeIcon className="size-3 opacity-75" />
-        {prefix}
-        {stats.tokensPerSec.toFixed(2)} t/s
+        {gt`${{ speed }} t/s`}
       </span>
-    </span>
+    </SharedTooltipTrigger>
   );
 }

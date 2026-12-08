@@ -29,3 +29,19 @@ Agents can open tabs, navigate, click, type, inspect accessibility snapshots, an
 - Toggle **Settings → Browser → Agent browser access** (per environment or project override; takes effect when the next agent session starts).
 - **Floating preview**: By default, agent-opened tabs float over chat, and closing the right panel floats its browser tab (**Settings → Browser → Auto-show floating preview**). Turn this off to open agent tabs in the right panel instead and to close the panel without a float.
 - **Take control**: Click **Take control** before interacting with an agent's tab, and release control when you want the agent to resume.
+
+## Use regular Chrome from T3 (Windows preview)
+
+The optional T3 Code Tab Sharing extension uses your regular signed-in Chrome profile without importing cookies. It is separate from the built-in Browser panel.
+
+1. From a T3 Code source checkout, run `powershell -File apps/chrome-extension/install-windows.ps1`. Open `chrome://extensions`, enable **Developer mode**, then **Load unpacked** and select the folder printed by the script.
+2. Copy the extension ID from Chrome. Run `powershell -File apps/chrome-extension/install-windows.ps1 -ExtensionId <id>` to register the local helper. This requires Node.js 24 or later.
+3. In PowerShell, set `$env:T3CODE_CHROME_TAB_BRIDGE = '1'` and start `vp run dev:desktop` from that shell. Use one opted-in Desktop instance at a time.
+
+**Work in the background:** In the extension, turn on **Let T3 open its own tab group**. Approve each site once. Then ask a local Desktop thread to **use Chrome** and give it the site's URL. It opens a background tab in that thread's **T3 Code** group without a popup. The agent only controls tabs it opened; moving one out of the group transfers it back to you. Unapproved redirects aren't read or operated. Remove a site or turn off the checkbox to revoke background access.
+
+**Share an existing tab:** Copy a local thread link from Desktop. Open the extension on the tab you want to share, paste the link, and click **Share this tab**. **Take control** pauses access. **Disconnect**, navigation, closing the tab, or 15 minutes ends the share.
+
+Agents can read visible text, click, and type in ordinary fields. Background tabs can navigate to approved sites. Screenshots, file uploads, password entry, and arbitrary JavaScript aren't supported. A remote environment cannot connect to the extension; a paired client that can drive the selected local thread can still interact with it. Content read by the agent can be sent to its model provider.
+
+To uninstall, remove the extension in Chrome, delete the `com.t3code.chrome_tab` key under `HKCU\Software\Google\Chrome\NativeMessagingHosts`, and delete the `T3CodeChromeBridge` folder in `%LOCALAPPDATA%`.

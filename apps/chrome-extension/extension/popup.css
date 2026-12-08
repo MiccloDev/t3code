@@ -1,0 +1,53 @@
+:root {
+  color-scheme: light dark;
+  font:
+    14px/1.45 system-ui,
+    sans-serif;
+}
+
+body {
+  width: 310px;
+  margin: 0;
+  padding: 16px;
+}
+
+h1 {
+  font-size: 16px;
+  margin: 0;
+}
+
+h2 {
+  font-size: 14px;
+  margin: 12px 0 5px;
+}
+
+input:not([type="checkbox"]) {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 4px 0 10px;
+}
+
+#approved-sites {
+  list-style: none;
+  padding: 0;
+}
+
+#approved-sites li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+input,
+button {
+  font: inherit;
+  padding: 6px 8px;
+}
+
+.note {
+  margin-bottom: 0;
+  opacity: 0.78;
+}

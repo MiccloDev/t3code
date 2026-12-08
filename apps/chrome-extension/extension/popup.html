@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>T3 Code Tab Sharing</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script type="module" src="popup.mjs"></script>
+  </head>
+  <body>
+    <h1>Share a tab with T3 Code</h1>
+    <section aria-labelledby="background-heading">
+      <h2 id="background-heading">Background Chrome</h2>
+      <label><input id="background-enabled" type="checkbox" /> Let T3 open its own tab group</label>
+      <form id="approve-site" hidden>
+        <label for="site">Approved site URL</label>
+        <input id="site" type="url" required placeholder="https://example.com" autocomplete="off" />
+        <button type="submit">Approve site</button>
+      </form>
+      <ul id="approved-sites"></ul>
+      <p id="background-message" role="status"></p>
+    </section>
+    <h2>Share an existing tab</h2>
+    <p id="status" role="status">Checking tab sharing…</p>
+    <form id="share" hidden>
+      <label for="thread">Local T3 thread link</label>
+      <input
+        id="thread"
+        name="thread"
+        type="text"
+        required
+        maxlength="2048"
+        spellcheck="false"
+        autocomplete="off"
+      />
+      <button type="submit">Share this tab</button>
+    </form>
+    <div id="controls" hidden>
+      <button id="pause" type="button">Take control</button>
+      <button id="resume" type="button">Return control</button>
+      <button id="disconnect" type="button">Disconnect</button>
+    </div>
+    <p id="message" role="alert" hidden></p>
+    <p class="note">
+      One tab, one thread. Sharing ends after 15 minutes, navigation, or closing the tab.
+    </p>
+  </body>
+</html>

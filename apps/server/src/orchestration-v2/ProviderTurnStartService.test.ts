@@ -661,6 +661,7 @@ it.each([
 
 function makeLocalCommandHarness(input: {
   readonly text: string;
+  readonly replyStyle?: "normal" | "concise";
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
   readonly steeringRestart?: boolean;
@@ -775,6 +776,9 @@ function makeLocalCommandHarness(input: {
     nodeId: rootNodeId,
     role: "user",
     text: input.text,
+    ...(input.replyStyle === undefined
+      ? {}
+      : { context: { version: 1 as const, records: [], replyStyle: input.replyStyle } }),
     attachments: [],
     streaming: false,
     createdBy: input.createdBy ?? "user",
@@ -4012,5 +4016,23 @@ effectIt.effect("rejects citation expansion before opening a provider session", 
       },
     ]);
     expect(harness.projection().messages[0]?.text).toBe(text);
+  }),
+);
+
+effectIt.effect.each([
+  { replyStyle: "concise", expected: "For this reply only, be terse and direct." },
+  { replyStyle: "normal", expected: "For this reply, use normal prose" },
+] as const)("passes $replyStyle reply style to the provider", ({ replyStyle, expected }) =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Explain this error",
+      replyStyle,
+      sideChat: { contextRun: "delivered" },
+    });
+    yield* harness.start;
+    expect(harness.startTurn).toHaveBeenCalledOnce();
+    const text = harness.startTurn.mock.calls[0]?.[0].message.text;
+    expect(text).toContain("Explain this error\n\n<T3ReplyStyle>");
+    expect(text).toContain(expected);
   }),
 );

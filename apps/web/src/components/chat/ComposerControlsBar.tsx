@@ -46,6 +46,8 @@ export function ComposerControlsBar(props: {
   routeKind: ChatComposerProps["routeKind"];
   routeThreadRef: ChatComposerProps["routeThreadRef"];
   draftId: ChatComposerProps["draftId"];
+  cavemanEnabled: boolean;
+  onToggleCaveman: () => void;
   selectedProvider: ProviderDriverKind;
   selectedInstanceId: ProviderInstanceId;
   selectedModel: string;
@@ -265,6 +267,15 @@ export function ComposerControlsBar(props: {
     </ComposerControl>
   ) : (
     <>
+      <ComposerControl
+        size={controlSize}
+        aria-pressed={props.cavemanEnabled}
+        aria-label={gt`Caveman: shorter replies in this chat`}
+        className="aria-pressed:bg-message-action aria-pressed:text-message-action-foreground aria-pressed:hover:bg-message-action-hover"
+        onClick={props.onToggleCaveman}
+      >
+        {gt`Caveman`}
+      </ComposerControl>
       {composerModelPicker}
 
       <>

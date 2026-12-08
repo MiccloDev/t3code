@@ -290,6 +290,8 @@ function openCodeContextUsage(
   };
 }
 
+const OPENCODE_COMPACTION_LIMIT_PER_TURN = 3;
+
 interface ActiveOpenCodeTurn {
   readonly usage: OpenCodeTurnTokenUsageAccumulator;
   readonly isRoot: boolean;
@@ -319,6 +321,8 @@ interface ActiveOpenCodeTurn {
   interrupted: boolean;
   finalized: boolean;
   contextOverflow: OrchestrationV2ProviderFailure | null;
+  compactionCount: number;
+  compactionLoopFailure: OrchestrationV2ProviderFailure | null;
   planId: PlanId | null;
   admissionGeneration: number;
   admissionReconciliationGeneration: number | null;
@@ -2349,6 +2353,12 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               if (nativeStreamFailure !== null) {
                 status = "failed";
                 terminal = { failure: nativeStreamFailure, threadDisposition: "broken" };
+              } else if (turn.compactionLoopFailure !== null) {
+                status = "failed";
+                terminal = {
+                  failure: turn.compactionLoopFailure,
+                  threadDisposition: terminal?.threadDisposition ?? "reusable",
+                };
               }
               let lastError = sessionEntity.lastError;
               if (status === "completed" && turn.contextOverflow !== null) {
@@ -2611,6 +2621,8 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             interrupted: false,
             finalized: false,
             contextOverflow: null,
+            compactionCount: 0,
+            compactionLoopFailure: null,
             planId: null,
             admissionGeneration: 0,
             admissionReconciliationGeneration: null,
@@ -3119,9 +3131,33 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               return;
             case "session.compacted": {
               const state = threads.get(event.properties.sessionID);
-              if (state?.activeTurn !== undefined && state.activeTurn !== null) {
-                state.activeTurn.contextOverflow = null;
-                yield* emitCompactionItem(state, state.activeTurn);
+              const turn = state?.activeTurn;
+              if (!state || !turn || turn.interrupted || turn.finalized) return;
+              turn.contextOverflow = null;
+              yield* emitCompactionItem(state, turn);
+              if (++turn.compactionCount === OPENCODE_COMPACTION_LIMIT_PER_TURN) {
+                const failure = makeProviderFailure({
+                  message:
+                    "T3 stopped this turn after OpenCode compacted the context three times. Start a fresh chat or retry with less history.",
+                  class: "provider_error",
+                  code: "opencode_compaction_loop",
+                });
+                turn.compactionLoopFailure = failure;
+                yield* state.lifecyclePermit
+                  .withPermit(
+                    Effect.gen(function* () {
+                      if (state.activeTurn !== turn || turn.finalized) return;
+                      const stopped = yield* cleanupSessionWork(
+                        state,
+                        abortRootSession(state),
+                      ).pipe(Effect.result);
+                      yield* finalizeTurn(state, turn, "failed", {
+                        failure,
+                        threadDisposition: stopped._tag === "Success" ? "reusable" : "broken",
+                      });
+                    }),
+                  )
+                  .pipe(Effect.forkIn(scope));
               }
               return;
             }
@@ -3917,6 +3953,8 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 interrupted: false,
                 finalized: false,
                 contextOverflow: null,
+                compactionCount: 0,
+                compactionLoopFailure: null,
                 planId: null,
                 admissionGeneration: state.nextAdmissionGeneration++,
                 admissionReconciliationGeneration: null,

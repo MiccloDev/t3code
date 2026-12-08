@@ -21,6 +21,11 @@ and `orchestration:operate` can start a full-access agent. Security here is
 about who can obtain a session, what each session type can reach, and whether
 revocation and ceilings hold, not what a full-scope session can do once issued.
 
+The optional Windows Chrome bridge extends a local thread's reach only to a tab
+the user explicitly shares, or to its own background tabs on approved origins.
+Cross-thread routing, access from a delegate or external MCP client, or access
+after revocation crosses that boundary.
+
 ## Principals
 
 | Principal                                                                                        | How it gets in                                                           | What it may do                                                                                                                                                                                                           |

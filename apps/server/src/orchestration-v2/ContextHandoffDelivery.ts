@@ -14,6 +14,7 @@ import {
 
 // A first word with a second slash is a path, not a command.
 const SLASH_COMMAND = /^\s*\/[^\s/]+(?:\s|$)/u;
+const OPENCODE_RECOVERY_HISTORY_BUDGET = 4_000;
 
 /** Providers only run a native command that opens the prompt, so its turn defers inline context to the next one. */
 export const isSlashCommandMessage = (message: {
@@ -39,15 +40,35 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     readonly persist: (handoff: OrchestrationV2ContextHandoff) => Effect.Effect<void, PersistError>;
   }) {
     const nativeThreadId = input.providerThread.nativeThreadRef?.nativeId ?? undefined;
-    const pending = input.handoffs.filter(
+    const undelivered = input.handoffs.filter(
       (handoff) =>
         nativeThreadId === undefined ||
         handoff.delivery?.nativeThreadId !== nativeThreadId ||
         handoff.delivery.status === "pending",
     );
+    const coveredDeltas = undelivered.filter(
+      (delta) =>
+        delta.strategy === "delta_since_target_last_seen" &&
+        undelivered.some(
+          (full) =>
+            full.strategy === "full_thread_summary" &&
+            full.threadId === delta.threadId &&
+            full.targetRunId === delta.targetRunId &&
+            full.toProviderThreadId === delta.toProviderThreadId &&
+            full.coveredRunOrdinals.from <= delta.coveredRunOrdinals.from &&
+            full.coveredRunOrdinals.to >= delta.coveredRunOrdinals.to,
+        ),
+    );
+    const coveredDeltaIds = new Set(coveredDeltas.map((delta) => delta.id));
+    const pending = undelivered.filter((handoff) => !coveredDeltaIds.has(handoff.id));
     if (pending.length === 0 || (input.deferInline && input.inject === undefined))
       return { context: "", delivered: Effect.void, unsent: Effect.void, inlineHandoffs: [] };
-    const budget = typeof input.budget === "number" ? input.budget : yield* input.budget;
+    const available = typeof input.budget === "number" ? input.budget : yield* input.budget;
+    const budget =
+      input.providerThread.driver === "opencode" &&
+      pending.some((handoff) => handoff.strategy === "full_thread_summary")
+        ? Math.min(available, OPENCODE_RECOVERY_HISTORY_BUDGET)
+        : available;
     let coverage = pending
       .map(
         (handoff) =>
@@ -90,6 +111,12 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       return yield* new ContextHandoffBudgetError();
     }
     const omittedItemIds = new Set(selected.omittedItemIds);
+    // Keep the delta eligible for retry until its covering summary is accepted.
+    const retireCoveredDeltas = Effect.forEach(
+      coveredDeltas,
+      (handoff) => input.persist({ ...handoff, status: "superseded" }),
+      { discard: true },
+    );
     const persist = (status: "pending" | "injected" | "inline") =>
       Effect.forEach(
         pending,
@@ -136,7 +163,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
         context: selected.context,
       });
       if (injected) {
-        yield* persist("injected");
+        yield* persist("injected").pipe(Effect.andThen(retireCoveredDeltas));
         return { context: "", delivered: Effect.void, unsent: Effect.void, inlineHandoffs: [] };
       }
     } else {
@@ -149,7 +176,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     }
     return {
       context: renderHistory(selected.messages, selected.context),
-      delivered: persist("inline"),
+      delivered: persist("inline").pipe(Effect.andThen(retireCoveredDeltas)),
       unsent: Effect.forEach(pending, input.persist, { discard: true }),
       inlineHandoffs: pending,
     };

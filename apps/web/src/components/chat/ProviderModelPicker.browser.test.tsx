@@ -16,6 +16,68 @@ import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
+it("filters llama.cpp and Strata models independently from hosted models", async () => {
+  const instanceId = ProviderInstanceId.make("opencode");
+  const models = [
+    { slug: "mesh/shared-model", name: "Shared Model", subProvider: "Local models (PC + Mac)" },
+    { slug: "strata/shared-model", name: "Shared Model", subProvider: "Strata (local)" },
+    { slug: "opencode/shared-model", name: "Shared Model", subProvider: "OpenCode Zen" },
+  ];
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId,
+      driver: ProviderDriverKind.make("opencode"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: models.map((model) => ({ ...model, isCustom: false, capabilities: {} })),
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const select = vi.fn();
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={instanceId}
+      model="opencode/shared-model"
+      lockedProvider={ProviderDriverKind.make("opencode")}
+      instanceEntries={entries}
+      modelOptionsByInstance={new Map([[instanceId, models]])}
+      onInstanceModelChange={select}
+    />,
+  );
+  const picker = screen.getByRole("button", { name: "Shared Model", exact: true });
+  const llamaToggle = page.getByRole("button", { name: "llama.cpp", exact: true });
+  const strataToggle = page.getByRole("button", { name: "Strata", exact: true });
+  const hosted = page.getByRole("option", { name: /Shared Model.*OpenCode Zen/ });
+  const llamaModel = page.getByRole("option", { name: /Shared Model.*Local models/ });
+  const strataModel = page.getByRole("option", { name: /Shared Model.*Strata/ });
+  await picker.click();
+  await expect.element(hosted).toBeVisible();
+  await llamaToggle.click();
+  await expect.element(llamaToggle).toHaveAttribute("aria-pressed", "true");
+  await expect.element(hosted).not.toBeInTheDocument();
+  await expect.element(strataModel).not.toBeInTheDocument();
+  await expect.element(llamaModel).toBeVisible();
+
+  await strataToggle.click();
+  await expect.element(llamaToggle).toHaveAttribute("aria-pressed", "false");
+  await expect.element(strataToggle).toHaveAttribute("aria-pressed", "true");
+  await expect.element(llamaModel).not.toBeInTheDocument();
+  await expect.element(hosted).not.toBeInTheDocument();
+  await strataModel.click();
+  expect(select).toHaveBeenCalledWith(instanceId, "strata/shared-model");
+
+  await picker.click();
+  await expect.element(strataToggle).toHaveAttribute("aria-pressed", "true");
+  await strataToggle.click();
+  await expect.element(hosted).toBeVisible();
+});
+
 it("keeps each registry image when adding a model from another ACP agent", async () => {
   const icons = [
     "https://cdn.agentclientprotocol.com/registry/icons/picker-explicit.svg",

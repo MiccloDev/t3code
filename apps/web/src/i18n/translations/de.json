@@ -22496,5 +22496,28 @@
         "other": [["count"], " weitere warten außerhalb dieses Filters."]
       }
     ]
-  ]
+  ],
+  "19bd68975c3b8574": "Strata monitor",
+  "d0215fed97107c99": "Show Strata monitor",
+  "8f726c137720d3e0": "Collapse Strata monitor",
+  "6477703277227485": "Connecting to Strata...",
+  "90461e0b7f59236b": "Strata is not reachable.",
+  "e68d6f5d690ebe1c": "No Strata model loaded.",
+  "add122c20bb5a0b9": "Reading prompt",
+  "82c28703ddd7ffe8": "Generating",
+  "5d91deb6e6c5cb88": "Ready",
+  "9ad04122ef16792c": "MTP",
+  "c76e6d3ab547f38b": "Vision",
+  "16d99f00b798bf76": "Decode",
+  "fcd00f3e40e00337": "Last decode",
+  "ca7a57c6706ea783": "Prefill",
+  "180a3bfa01dd11f6": [["used"], " / ", ["total"], " GiB VRAM"],
+  "bc10a0667d2f719e": "Caveman: kürzere Antworten in diesem Chat",
+  "c4a4d95ad5883e68": "Caveman",
+  "342b6e5ce3e870ac": ["Exact local inference stats (", ["backend"], ")"],
+  "2594c97b52830090": "Exact local inference stats",
+  "163d9fab10fee277": "Estimated from message length and stream duration",
+  "c777dcec7fc957e8": [["tokens"], " tokens"],
+  "1a53816556d413dc": [["speed"], " t/s"],
+  "b5b68deaad5f1d9b": "Strata"
 }

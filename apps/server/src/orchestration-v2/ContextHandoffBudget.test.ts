@@ -484,6 +484,52 @@ describe("handoff budget", () => {
 });
 
 describe("handoff delivery", () => {
+  it.effect(
+    "bounds an OpenCode recovery handoff and retires only covered deltas after acceptance",
+    () =>
+      Effect.gen(function* () {
+        const full: OrchestrationV2ContextHandoff = {
+          ...handoff,
+          strategy: "full_thread_summary",
+          coveredRunOrdinals: { from: 1, to: 65 },
+          history: {
+            ...handoff.history!,
+            messages: Array.from({ length: 60 }, (_, i) =>
+              message(`item:recovery-${i}`, "user", "historical text ".repeat(100)),
+            ),
+          },
+        };
+        const overlap: OrchestrationV2ContextHandoff = {
+          ...handoff,
+          id: ContextHandoffId.make("handoff:covered"),
+          strategy: "delta_since_target_last_seen",
+          coveredRunOrdinals: { from: 6, to: 65 },
+        };
+        const newer: OrchestrationV2ContextHandoff = {
+          ...overlap,
+          id: ContextHandoffId.make("handoff:newer"),
+          coveredRunOrdinals: { from: 65, to: 66 },
+        };
+        const persisted = new Map<string, OrchestrationV2ContextHandoff>();
+        const result = yield* deliverContextHandoffs({
+          handoffs: [full, overlap, newer],
+          providerThread: { ...providerThread, driver: ProviderDriverKind.make("opencode") },
+          budget: 32_000,
+          alreadyDeliveredItemIds: new Set(),
+          persist: (entry) => Effect.sync(() => void persisted.set(entry.id, entry)),
+        });
+        assert.deepEqual(
+          result.inlineHandoffs.map((entry) => entry.id),
+          [full.id, newer.id],
+        );
+        assert.isAtMost(historyCost([], result.context), 4_000);
+        assert.isFalse(persisted.has(overlap.id));
+        yield* result.delivered;
+        assert.equal(persisted.get(overlap.id)?.status, "superseded");
+        assert.equal(persisted.get(newer.id)?.delivery?.status, "inline");
+      }),
+  );
+
   it.effect.each([
     { native: true, label: "injected" },
     { native: false, label: "inline" },

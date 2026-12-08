@@ -82,7 +82,11 @@ export const ModelListRow = memo(function ModelListRow(props: {
           <span className="sr-only">, {props.providerDisplayName}</span>
         </div>
         {props.isSelected ? <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" /> : null}
-        {props.subProvider ? (
+        {props.subProvider && props.driverKind === "opencode" ? (
+          <Badge variant="secondary" size="sm" className="max-w-1/2" title={props.subProvider}>
+            <span className="truncate">{props.subProvider}</span>
+          </Badge>
+        ) : props.subProvider ? (
           <span className="min-w-0 shrink truncate text-xs text-muted-foreground/70">
             {props.subProvider}
           </span>

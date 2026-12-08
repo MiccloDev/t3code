@@ -55,6 +55,7 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
   input: unknown,
   timeoutMs?: number,
   tabId?: PreviewTabId,
+  browser?: "chrome",
 ): Effect.fn.Return<
   { result: A; toolIcon?: ToolActivityIcon },
   import("@t3tools/contracts").PreviewAutomationError,
@@ -72,12 +73,14 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
     input,
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
     ...(tabId === undefined ? {} : { tabId }),
+    ...(browser === undefined ? {} : { browser }),
   });
   if (["status", "open", "navigate", "snapshot"].includes(operation)) return { result };
   const statusTabId =
     (operation !== "evaluate" && typeof result === "object" && result !== null
       ? (result as { tabId?: PreviewTabId }).tabId
       : undefined) ?? targetTabId;
+  if (PreviewAutomationBroker.isChromeTabId(statusTabId)) return { result };
   const page = yield* broker
     .invoke<PreviewAutomationStatus>({
       scope,
@@ -103,9 +106,10 @@ const invokeTargeted = <A extends object>(
     readonly [key: string]: unknown;
   },
   timeoutMs?: number,
+  browser?: "chrome",
 ) => {
   const { tabId, ...operationInput } = input;
-  return invoke<A>(operation, operationInput, timeoutMs, tabId).pipe(
+  return invoke<A>(operation, operationInput, timeoutMs, tabId, browser).pipe(
     Effect.map(({ result, toolIcon }) => ({
       ...result,
       ...(toolIcon ? { toolIcon } : {}),
@@ -197,13 +201,21 @@ const handlers = {
     invokeTargeted<PreviewAutomationStatus>("status", input ?? {}),
   ),
   // Models often pass a dev server as both `url` and `target`; the target knows the environment.
-  preview_open: McpToolAccess.actsAsCaller(({ target, url, ...input }) =>
+  preview_open: McpToolAccess.actsAsCaller(({ target, url, browser, ...input }) =>
     Effect.gen(function* () {
+      if (browser === "chrome" && (!url || target || input.profileId)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Opening Chrome needs a URL, not a development port or preview profile.",
+        });
+      }
       const opened = yield* invokeTargeted<PreviewAutomationStatus>(
         "open",
         normalizePreviewOpenInput(
           target === undefined && url !== undefined ? { ...input, url } : input,
         ),
+        undefined,
+        browser,
       );
       if (target === undefined || opened.tabId === null) return opened;
       return yield* invokeTargeted<PreviewAutomationStatus>("navigate", {
