@@ -1,10 +1,18 @@
 {
   "manifest_version": 3,
   "name": "T3 Code Tab Sharing",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "minimum_chrome_version": "105",
   "description": "Share one Chrome tab with one local T3 Code thread.",
-  "permissions": ["activeTab", "scripting", "nativeMessaging", "alarms", "storage", "tabGroups"],
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "nativeMessaging",
+    "alarms",
+    "storage",
+    "tabGroups",
+    "debugger"
+  ],
   "optional_host_permissions": ["https://*/*", "http://*/*"],
   "action": {
     "default_title": "Share this tab with T3 Code",

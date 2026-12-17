@@ -93,7 +93,7 @@ const run = Effect.gen(function* () {
     host: "127.0.0.1",
     port: 0,
     path: endpoint,
-    maxPayload: 256 * 1024,
+    maxPayload: 512 * 1024,
     verifyClient: ({ origin }: { origin: string | undefined }) => !origin,
   });
   if (server.address._tag !== "InetAddressV4") return;
@@ -154,7 +154,17 @@ const run = Effect.gen(function* () {
                 environmentId,
                 supportedOperations: tabId
                   ? ["status", "snapshot", "click", "type"]
-                  : ["open", "navigate", "status", "snapshot", "click", "type", "close"],
+                  : [
+                      "open",
+                      "navigate",
+                      "status",
+                      "snapshot",
+                      "click",
+                      "type",
+                      "upload",
+                      "evaluate",
+                      "close",
+                    ],
               },
               tabId && threadId ? { sharedChromeTab: { threadId, tabId } } : { taskChrome: true },
             );
@@ -177,7 +187,9 @@ const run = Effect.gen(function* () {
                 yield* send({ type: "request", request: event.request });
                 const reply = yield* receive.pipe(
                   Effect.flatMap(decodeReply),
-                  Effect.timeout("5 seconds"),
+                  Effect.timeout(
+                    event.request.operation === "snapshot" ? "12 seconds" : "5 seconds",
+                  ),
                 );
                 if (reply.requestId !== event.request.requestId) return yield* Effect.interrupt;
                 yield* broker.respond({ ...reply, clientId, connectionId: event.connectionId });

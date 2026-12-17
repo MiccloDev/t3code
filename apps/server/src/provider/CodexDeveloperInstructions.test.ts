@@ -62,6 +62,9 @@ describe("Codex orchestration context", () => {
     NodeAssert.ok(orchestration.includes("never a `t3_thread_send`"));
     NodeAssert.ok(!orchestration.includes("inheritedOptions"));
     NodeAssert.ok(!orchestration.includes("Prefer native"));
+    NodeAssert.ok(orchestration.includes('preview_open({ browser: "chrome", url })'));
+    NodeAssert.ok(orchestration.includes("including for localhost"));
+    NodeAssert.ok(orchestration.includes("Do not substitute live computer control"));
     // The ACP terminal fallback is ACP-only; Codex agents never need it.
     NodeAssert.ok(!orchestration.includes("acp-mcp-call"));
   });

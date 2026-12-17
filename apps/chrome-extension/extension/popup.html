@@ -12,6 +12,25 @@
     <section aria-labelledby="background-heading">
       <h2 id="background-heading">Background Chrome</h2>
       <label><input id="background-enabled" type="checkbox" /> Let T3 open its own tab group</label>
+      <div id="background-actions" hidden>
+        <label
+          ><input id="background-paused" type="checkbox" /> Pause agent access for sign-in</label
+        ><br />
+        <label
+          ><input id="background-advanced" type="checkbox" /> Enable file uploads and page
+          JavaScript</label
+        >
+        <p class="note">
+          JavaScript can read or change signed-in pages. Only enable it when you need it.
+        </p>
+      </div>
+      <div id="site-access" hidden>
+        <label><input id="allow-all" type="checkbox" /> Allow all sites</label>
+        <p class="note">
+          T3 can read and interact with any site in tabs it opens, including sites where you?re
+          signed in.
+        </p>
+      </div>
       <form id="approve-site" hidden>
         <label for="site">Approved site URL</label>
         <input id="site" type="url" required placeholder="https://example.com" autocomplete="off" />

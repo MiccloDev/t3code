@@ -1,4 +1,10 @@
-import { chromeSettings, settingsKey, sitePermission, siteUrl } from "./sites.mjs";
+import {
+  allSitePermissions,
+  chromeSettings,
+  settingsKey,
+  sitePermission,
+  siteUrl,
+} from "./sites.mjs";
 
 const elements = Object.fromEntries(
   ["status", "share", "thread", "controls", "pause", "resume", "disconnect", "message"].map(
@@ -55,13 +61,31 @@ const backgroundEnabled = document.getElementById("background-enabled");
 const approveSite = document.getElementById("approve-site");
 const site = document.getElementById("site");
 const approvedSites = document.getElementById("approved-sites");
+const backgroundActions = document.getElementById("background-actions");
+const paused = document.getElementById("background-paused");
+const advanced = document.getElementById("background-advanced");
+const siteAccess = document.getElementById("site-access");
+const allowAllSites = document.getElementById("allow-all");
 const backgroundMessage = document.getElementById("background-message");
 
 async function backgroundView() {
-  const { enabled, origins } = await chromeSettings();
+  const {
+    enabled,
+    allowAll,
+    origins,
+    paused: isPaused,
+    advanced: isAdvanced,
+  } = await chromeSettings();
+  const broadAccess =
+    allowAll && (await chrome.permissions.contains({ origins: allSitePermissions }));
   backgroundEnabled.checked = enabled;
-  approveSite.hidden = !enabled;
-  approvedSites.hidden = !enabled;
+  backgroundActions.hidden = !enabled;
+  paused.checked = isPaused;
+  advanced.checked = isAdvanced;
+  allowAllSites.checked = broadAccess;
+  siteAccess.hidden = !enabled;
+  approveSite.hidden = !enabled || broadAccess;
+  approvedSites.hidden = !enabled || broadAccess;
   approvedSites.replaceChildren();
   for (const origin of origins) {
     const row = document.createElement("li");
@@ -104,6 +128,29 @@ backgroundEnabled.addEventListener("change", () => {
   void change(async () => {
     const old = await chromeSettings();
     await chrome.storage.local.set({ [settingsKey]: { ...old, enabled } });
+  });
+});
+for (const [input, key] of [
+  [paused, "paused"],
+  [advanced, "advanced"],
+]) {
+  input.addEventListener("change", () => {
+    const enabled = input.checked;
+    void change(async () => {
+      const old = await chromeSettings();
+      await chrome.storage.local.set({ [settingsKey]: { ...old, [key]: enabled } });
+    });
+  });
+}
+allowAllSites.addEventListener("change", () => {
+  const requested = allowAllSites.checked;
+  void change(async () => {
+    if (requested && !(await chrome.permissions.request({ origins: allSitePermissions }))) {
+      throw new Error("Chrome did not grant access to all sites.");
+    }
+    const old = await chromeSettings();
+    await chrome.storage.local.set({ [settingsKey]: { ...old, allowAll: requested } });
+    if (!requested) await chrome.permissions.remove({ origins: allSitePermissions });
   });
 });
 approveSite.addEventListener("submit", (event) => {

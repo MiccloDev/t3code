@@ -1,3 +1,4 @@
+import { DebugOperationError, runChromeDebug } from "./debugger.mjs";
 import { operatePage } from "./page.mjs";
 import { chromeSettings, sitePermission, siteUrl } from "./sites.mjs";
 
@@ -41,13 +42,13 @@ export function startBackgroundChrome(host) {
     previous?.port.disconnect();
   };
 
-  async function approved(connected, value) {
+  async function approvedPage(connected, value) {
     const url = siteUrl(value);
-    const { enabled, origins } = await chromeSettings();
+    const { enabled, allowAll, origins } = await chromeSettings();
     if (!enabled) throw expired();
     if (
       !url ||
-      !origins.includes(url.origin) ||
+      (!allowAll && !origins.includes(url.origin)) ||
       !(await chrome.permissions.contains({ origins: [sitePermission(url)] }))
     ) {
       throw new BrowserFailure(approvedRequired);
@@ -67,15 +68,19 @@ export function startBackgroundChrome(host) {
     return tab;
   }
 
-  function status(entry, url, tab, page) {
+  function status(entry, url, tab, page, paused = false) {
     return {
       available: true,
       visible: tab.active === true,
       tabId: entry.id,
-      url: page?.url ?? url.origin + url.pathname,
+      url: page?.url ?? (url ? url.origin + url.pathname : null),
       title: page?.title ?? null,
       loading: tab.status === "loading" || page?.loading === true,
-      control: { owner: "agent", ownedByCaller: true, generation: entry.generation },
+      control: {
+        owner: paused ? "human" : "agent",
+        ownedByCaller: !paused,
+        generation: entry.generation,
+      },
     };
   }
 
@@ -146,10 +151,21 @@ export function startBackgroundChrome(host) {
 
   async function handle(connected, request) {
     const { operation, input, threadId, tabId } = request;
+    const settings = await chromeSettings();
+    if (!settings.enabled) throw expired();
+    checkSession(connected);
     const entry = owned.get(tabId);
     if (entry && entry.threadId !== threadId) throw new BrowserFailure(notFound);
+    if (settings.paused) {
+      if (operation !== "status") throw new BrowserFailure("ChromePaused");
+      return status(entry, null, await existing(connected, entry), undefined, true);
+    }
+    if (["upload", "evaluate"].includes(operation) && !settings.advanced) {
+      throw new BrowserFailure("ChromeAdvancedDisabled");
+    }
     if (operation === "open") {
-      const url = await approved(connected, input?.url);
+      const url = siteUrl(input?.url);
+      if (!url) throw new BrowserFailure(unsupported);
       if (request.tabIdExplicit && !entry) throw new BrowserFailure(notFound);
       if (entry && input.reuseExistingTab !== false) return navigate(connected, entry, url);
       return open(connected, threadId, url);
@@ -161,28 +177,51 @@ export function startBackgroundChrome(host) {
       return {};
     }
     if (operation === "navigate") {
-      const url = await approved(
-        connected,
-        input?.target?.kind === "url" ? input.target.url : input?.url,
-      );
+      const url = siteUrl(input?.target?.kind === "url" ? input.target.url : input?.url);
+      if (!url) throw new BrowserFailure(unsupported);
       return navigate(connected, entry, url);
     }
-    if (
-      !["status", "snapshot", "click", "type"].includes(operation) ||
-      (operation === "snapshot" && input?.pixelsRequired !== false)
-    )
+    if (!["status", "snapshot", "click", "type", "upload", "evaluate"].includes(operation))
       throw new BrowserFailure(unsupported);
     if (tab.status === "loading") {
       if (operation === "status") {
-        const url = await approved(connected, tab.pendingUrl ?? entry.lastNavigation);
+        const url = siteUrl(entry.lastNavigation);
         return status(entry, url, tab);
       }
       await waitForPage(entry.chromeId);
       tab = await existing(connected, entry);
       if (tab.status === "loading") throw expired();
     }
-    const url = await approved(connected, tab.url);
-    const mutating = operation === "click" || operation === "type";
+    const url = await approvedPage(connected, tab.url).catch((error) => {
+      if (
+        operation === "status" &&
+        error instanceof BrowserFailure &&
+        error.tag === approvedRequired
+      )
+        return null;
+      throw error;
+    });
+    if (url === null) return status(entry, null, tab);
+    const useDebugger = (op, args) =>
+      runChromeDebug({
+        tabId: entry.chromeId,
+        operation: op,
+        origin: url.origin,
+        input: args,
+        authorize: async () => {
+          const latest = await chromeSettings();
+          if (latest.paused) throw new BrowserFailure("ChromePaused");
+          if ((op === "evaluate" || op === "upload") && !latest.advanced)
+            throw new BrowserFailure("ChromeAdvancedDisabled");
+          const current = await existing(connected, entry);
+          const approved = await approvedPage(connected, current.url);
+          if (approved.origin !== url.origin) throw expired();
+        },
+      });
+    if (operation === "evaluate") return useDebugger(operation, input);
+    const fileByReference = operation === "upload" && input?.locator !== undefined;
+    if (operation === "upload" && !fileByReference) return useDebugger(operation, input);
+    const mutating = operation === "click" || operation === "type" || fileByReference;
     if (mutating && !entry.documentId)
       throw new BrowserFailure("PreviewAutomationInvalidSelectorError");
     checkSession(connected);
@@ -192,7 +231,12 @@ export function startBackgroundChrome(host) {
         ...(mutating ? { documentIds: [entry.documentId] } : {}),
       },
       func: operatePage,
-      args: [operation, input, `${entry.id}:${entry.generation}`, url.origin],
+      args: [
+        fileByReference ? "fileTarget" : operation,
+        input,
+        `${entry.id}:${entry.generation}`,
+        url.origin,
+      ],
     });
     checkSession(connected);
     if (owned.get(entry.id) !== entry) throw new BrowserFailure(notFound);
@@ -204,7 +248,13 @@ export function startBackgroundChrome(host) {
     if (result.error === "editable")
       throw new BrowserFailure("PreviewAutomationTargetNotEditableError");
     if (result.error) throw new BrowserFailure(unsupported);
-    if (operation === "snapshot") entry.documentId = frame.documentId;
+    if (fileByReference) return useDebugger("upload", { ...input, indexes: result.indexes });
+    if (operation === "snapshot") {
+      entry.documentId = frame.documentId;
+      if (input?.pixelsRequired !== false) {
+        return { ...result, screenshot: await useDebugger("snapshot", {}) };
+      }
+    }
     if (operation === "status") return status(entry, url, tab, result);
     return result;
   }
@@ -241,8 +291,14 @@ export function startBackgroundChrome(host) {
             requestId: request.requestId,
             ok: false,
             error: {
-              _tag: error instanceof BrowserFailure ? error.tag : noAccess,
+              _tag:
+                error instanceof BrowserFailure || error instanceof DebugOperationError
+                  ? error.tag
+                  : noAccess,
               message: "Background Chrome request refused.",
+              ...(error instanceof BrowserFailure && error.tag === "ChromePaused"
+                ? { _tag: "PreviewAutomationControlInterruptedError", detail: "humanControl" }
+                : {}),
             },
           }),
         )
@@ -266,6 +322,12 @@ export function startBackgroundChrome(host) {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !changes.backgroundChrome) return;
     if (changes.backgroundChrome.newValue?.enabled !== true) revoke();
+    if (changes.backgroundChrome.newValue?.paused !== changes.backgroundChrome.oldValue?.paused) {
+      for (const entry of owned.values()) {
+        entry.documentId = undefined;
+        entry.generation += 1;
+      }
+    }
     reconnect();
   });
   chrome.tabs.onRemoved.addListener((tabId) => {

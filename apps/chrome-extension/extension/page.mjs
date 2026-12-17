@@ -65,6 +65,15 @@ export function operatePage(operation, input, generation, allowedOrigin) {
   ) {
     return { error: "locator" };
   }
+  if (operation === "fileTarget") {
+    if (!(target instanceof HTMLInputElement) || target.type !== "file")
+      return { error: "editable" };
+    const indexes = [];
+    for (let node = target; node.parentElement; node = node.parentElement) {
+      indexes.unshift(Array.prototype.indexOf.call(node.parentElement.children, node));
+    }
+    return { indexes };
+  }
   if (operation === "click") {
     if (
       input.selector !== undefined ||

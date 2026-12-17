@@ -1,4 +1,5 @@
 export const settingsKey = "backgroundChrome";
+export const allSitePermissions = ["https://*/*", "http://*/*"];
 
 export function siteUrl(value) {
   try {
@@ -14,5 +15,11 @@ export const sitePermission = (url) => `${url.protocol}//${url.hostname}/*`;
 
 export async function chromeSettings() {
   const { [settingsKey]: settings } = await chrome.storage.local.get(settingsKey);
-  return { enabled: settings?.enabled === true, origins: settings?.origins ?? [] };
+  return {
+    enabled: settings?.enabled === true,
+    allowAll: settings?.allowAll === true,
+    advanced: settings?.advanced === true,
+    paused: settings?.paused === true,
+    origins: settings?.origins ?? [],
+  };
 }

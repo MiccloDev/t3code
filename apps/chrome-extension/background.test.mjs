@@ -13,7 +13,7 @@ const event = () => {
 };
 
 NodeTest.test(
-  "opens in the background only for approved sites and operates only on that thread's tabs",
+  "opens any site but requires Chrome permission to access pages in that thread's tabs",
   async (t) => {
     const native = event();
     const settingsChanged = event();
@@ -25,7 +25,8 @@ NodeTest.test(
     const created = [];
     const scripts = [];
     let disconnected = false;
-    let settings = { enabled: true, origins: ["https://allowed.test"] };
+    let chromeGrant = true;
+    let settings = { enabled: true, allowAll: false, origins: ["https://allowed.test"] };
     const chrome = {
       runtime: {
         onStartup: event(),
@@ -46,7 +47,7 @@ NodeTest.test(
         local: { get: async () => ({ backgroundChrome: settings }) },
         onChanged: settingsChanged,
       },
-      permissions: { contains: async () => true },
+      permissions: { contains: async () => chromeGrant },
       tabs: {
         onUpdated: tabChanged,
         onRemoved: tabRemoved,
@@ -87,12 +88,19 @@ NodeTest.test(
       return pair.promise;
     }
 
+    const opened = await call("thread", "open", { url: "https://denied.test" });
+    NodeAssert.equal(opened.ok, true);
+    const result = opened.result;
+    NodeAssert.equal(tabs.get(1).url, "https://denied.test/");
+    NodeAssert.equal((await call("thread", "status", {}, result.tabId)).result.url, null);
     NodeAssert.equal(
-      (await call("thread", "open", { url: "https://denied.test" })).error._tag,
+      (await call("thread", "snapshot", { pixelsRequired: false }, result.tabId)).error._tag,
       "ChromeSiteApprovalRequired",
     );
-    NodeAssert.equal(created.length, 0);
-    const { result } = await call("thread", "open", { url: "https://allowed.test/profile" });
+    NodeAssert.equal(
+      (await call("thread", "navigate", { url: "https://denied.test/other" }, result.tabId)).ok,
+      true,
+    );
     NodeAssert.deepEqual(created, [{ active: false, url: "about:blank" }]);
     NodeAssert.equal(tabs.get(1).groupId, 1);
     NodeAssert.equal(result.visible, false);
@@ -118,6 +126,23 @@ NodeTest.test(
       true,
     );
     NodeAssert.deepEqual(scripts[1].target, { tabId: 1, documentIds: ["test-document"] });
+    tabs.get(1).url = "https://denied.test/redirect";
+    settings = { ...settings, allowAll: true };
+    chromeGrant = false;
+    NodeAssert.equal(
+      (await call("thread", "snapshot", { pixelsRequired: false }, result.tabId)).error._tag,
+      "ChromeSiteApprovalRequired",
+    );
+    chromeGrant = true;
+    NodeAssert.equal(
+      (await call("thread", "snapshot", { pixelsRequired: false }, result.tabId)).ok,
+      true,
+    );
+    settings = { ...settings, allowAll: false };
+    NodeAssert.equal(
+      (await call("thread", "snapshot", { pixelsRequired: false }, result.tabId)).error._tag,
+      "ChromeSiteApprovalRequired",
+    );
 
     await call("thread", "open", { url: "https://allowed.test/other", reuseExistingTab: false });
     NodeAssert.equal(tabs.get(2).groupId, tabs.get(1).groupId);

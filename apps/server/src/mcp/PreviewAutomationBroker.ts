@@ -249,6 +249,13 @@ const classifyResponseError = (
     cause: error,
   };
   switch (error._tag) {
+    case "ChromeAdvancedDisabled":
+      return new PreviewAutomationExecutionError({
+        ...context,
+        ...remoteDiagnostics,
+        reason:
+          "Enable file uploads and page JavaScript in T3 Code Tab Sharing before using this action.",
+      });
     case "ChromeSiteApprovalRequired":
       return new PreviewAutomationExecutionError({
         ...context,

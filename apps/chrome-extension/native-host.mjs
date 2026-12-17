@@ -2,7 +2,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-const limit = 256 * 1024;
+const limit = 512 * 1024;
 
 async function* readMessages() {
   let pending = Buffer.alloc(0);

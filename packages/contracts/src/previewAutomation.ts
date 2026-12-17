@@ -154,7 +154,7 @@ export const PreviewAutomationOpenInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
   browser: Schema.optional(Schema.Literal("chrome")).annotate({
     description:
-      "Use desktop Chrome in a background T3 tab group only when the user asks for Chrome. Requires a URL on an approved site.",
+      "Use desktop Chrome in a background T3 tab group only when the user asks for Chrome. Requires an HTTP or HTTPS URL. Reading or interacting needs Chrome site access.",
   }),
   url: Schema.optional(BoundedUrl).annotate({
     description: `First page URL. ${URL_GUIDANCE} Omit to open a blank tab.`,
