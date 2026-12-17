@@ -7618,7 +7618,7 @@
   "1c8202dc72ed807c": "Fästa",
   "3b9253caa570fffe": "Aktiva",
   "abfca5724188e907": "Arbetar",
-  "738ac7479292dfc6": "Snoozade",
+  "ec7763e53cab5759": "Väntande",
   "663f4b255cfd45d7": "Klara",
   "3fa8f2db539948b2": "Läser in",
   "b655b62eded46c1a": "Kunde inte läsa in äldre trådar. Försök igen",
@@ -22268,5 +22268,7 @@
         "other": [["count"], " till väntar utanför det här filtret."]
       }
     ]
-  ]
+  ],
+  "7e9756c206a36d27": "Endast lokala modeller",
+  "d614957eb11b037c": "Flytta till väntande"
 }

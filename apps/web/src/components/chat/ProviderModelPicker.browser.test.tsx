@@ -16,6 +16,59 @@ import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
+it("lets OpenCode users show only the local gateway models without searching", async () => {
+  const instanceId = ProviderInstanceId.make("opencode");
+  const models = [
+    { slug: "mesh/shared-model", name: "Shared Model", subProvider: "Local models (PC + Mac)" },
+    { slug: "opencode/shared-model", name: "Shared Model", subProvider: "OpenCode Zen" },
+  ];
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId,
+      driver: ProviderDriverKind.make("opencode"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: models.map((model) => ({ ...model, isCustom: false, capabilities: {} })),
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const select = vi.fn();
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={instanceId}
+      model="opencode/shared-model"
+      lockedProvider={ProviderDriverKind.make("opencode")}
+      instanceEntries={entries}
+      modelOptionsByInstance={new Map([[instanceId, models]])}
+      onInstanceModelChange={select}
+    />,
+  );
+  const picker = screen.getByRole("button", { name: "Shared Model", exact: true });
+  const toggle = page.getByRole("button", { name: "Local only", exact: true });
+  const hosted = page.getByRole("option", { name: /Shared Model.*OpenCode Zen/ });
+  const local = page.getByRole("option", { name: /Shared Model.*Local models/ });
+  await picker.click();
+  await expect.element(hosted).toBeVisible();
+  await toggle.click();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect.element(hosted).not.toBeInTheDocument();
+  await expect.element(local).toBeVisible();
+  await local.click();
+  expect(select).toHaveBeenCalledWith(instanceId, "mesh/shared-model");
+
+  await picker.click();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect.element(hosted).not.toBeInTheDocument();
+  await toggle.click();
+  await expect.element(hosted).toBeVisible();
+});
+
 it("keeps each registry image when adding a model from another ACP agent", async () => {
   const icons = [
     "https://cdn.agentclientprotocol.com/registry/icons/picker-explicit.svg",

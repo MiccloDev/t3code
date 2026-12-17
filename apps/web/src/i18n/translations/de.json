@@ -7741,7 +7741,7 @@
   "1c8202dc72ed807c": "Angeheftet",
   "3b9253caa570fffe": "Aktiv",
   "abfca5724188e907": "In Arbeit",
-  "738ac7479292dfc6": "Zurückgestellt",
+  "ec7763e53cab5759": "Zurückgestellt",
   "663f4b255cfd45d7": "Erledigt",
   "3fa8f2db539948b2": "Wird geladen",
   "b655b62eded46c1a": "Ältere Threads konnten nicht geladen werden. Erneut versuchen",
@@ -22496,5 +22496,7 @@
         "other": [["count"], " weitere warten außerhalb dieses Filters."]
       }
     ]
-  ]
+  ],
+  "7e9756c206a36d27": "Nur lokale Modelle",
+  "d614957eb11b037c": "Zurückstellen"
 }

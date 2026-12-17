@@ -2492,20 +2492,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ...(canSnoozeSelection
               ? [
                   {
+                    id: "snooze:indefinite",
+                    label: gt`Move to Pending`,
+                    disabled: !canOperateThreads(selectedThreads, true),
+                  },
+                  {
                     id: "snooze",
                     label: gt`Snooze (${{ count }})`,
                     disabled: !canOperateThreads(selectedThreads, true),
                     children: [
-                      ...snoozePresets.map((preset) => ({
-                        id: `snooze:${preset.id}`,
-                        label: preset.label,
-                        detail: preset.whenLabel,
-                        disabled: !canOperateThreads(selectedThreads, true),
-                      })),
+                      ...snoozePresets
+                        .filter((preset) => preset.id !== "indefinite")
+                        .map((preset) => ({
+                          id: `snooze:${preset.id}`,
+                          label: preset.label,
+                          detail: preset.whenLabel,
+                          disabled: !canOperateThreads(selectedThreads, true),
+                        })),
                       {
                         id: "snooze:custom",
                         label: gt`Custom…`,
-                        separatorBefore: snoozePresets.length > 0,
+                        separatorBefore: snoozePresets.some((preset) => preset.id !== "indefinite"),
                         disabled: !canOperateThreads(selectedThreads, true),
                       },
                     ],
@@ -3874,7 +3881,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               key="snoozed-shelf-header"
                               marker="snoozed-header"
                               className={cn(workingThreads.length === 0 && "mt-auto")}
-                              label={gt({ context: "sidebar section" })`Snoozed`}
+                              label={gt({ context: "sidebar section" })`Pending`}
                               count={snoozedThreads.length}
                               toggle={{
                                 expanded: snoozedShelfExpanded,

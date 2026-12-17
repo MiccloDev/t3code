@@ -7727,7 +7727,7 @@
   "1c8202dc72ed807c": "Épinglés",
   "3b9253caa570fffe": "Actifs",
   "abfca5724188e907": "En cours",
-  "738ac7479292dfc6": "Reportés",
+  "ec7763e53cab5759": "En attente",
   "663f4b255cfd45d7": "Clos",
   "3fa8f2db539948b2": "Chargement",
   "b655b62eded46c1a": "Impossible de charger les fils plus anciens. Réessayer",
@@ -22540,5 +22540,7 @@
         "other": [["count"], " autres attendent hors de ce filtre."]
       }
     ]
-  ]
+  ],
+  "7e9756c206a36d27": "Modèles locaux uniquement",
+  "d614957eb11b037c": "Mettre en attente"
 }

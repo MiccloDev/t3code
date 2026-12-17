@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/client-runtime/state/thread-settled";
 
 import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
 
@@ -23,6 +24,12 @@ const baseState: ThreadActionMenuState = {
   },
   snoozePresets: [
     { id: "hour", label: "In 1 hour", whenLabel: "3:00 PM", snoozedUntil: "2026-08-07T15:00:00Z" },
+    {
+      id: "indefinite",
+      label: "Indefinitely",
+      whenLabel: "",
+      snoozedUntil: INDEFINITE_SNOOZE_UNTIL,
+    },
   ],
 };
 
@@ -51,6 +58,7 @@ describe("buildThreadActionMenuItems", () => {
         : [
             "pin",
             "settle",
+            "snooze:indefinite",
             "snooze",
             "rename",
             "regenerate-title",
@@ -65,6 +73,20 @@ describe("buildThreadActionMenuItems", () => {
       ).toBe(true);
     },
   );
+
+  it("offers Pending as a direct action, with Wake thread as its reverse", () => {
+    const available = buildThreadActionMenuItems(baseState);
+    expect(available.find((item) => item.id === "snooze:indefinite")).toMatchObject({
+      label: "Move to Pending",
+      disabled: false,
+    });
+    expect(
+      available.find((item) => item.id === "snooze")?.children?.map((item) => item.id),
+    ).toEqual(["snooze:hour", "snooze:custom"]);
+    const pending = buildThreadActionMenuItems({ ...baseState, isSnoozed: true });
+    expect(pending.some((item) => item.id === "snooze:indefinite")).toBe(false);
+    expect(pending.find((item) => item.id === "unsnooze")?.label).toBe("Wake thread");
+  });
 
   it("disables archive, moving and turning into a project while the thread is running", () => {
     const items = buildThreadActionMenuItems({

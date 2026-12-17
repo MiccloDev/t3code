@@ -1,6 +1,7 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -13,6 +14,24 @@ const ROOT_SANDBOX_SIGNATURE = "Running as root without --no-sandbox";
 
 export const sandboxDisabled = (env: Readonly<Record<string, string | undefined>>) =>
   env.T3CODE_SERVER_BROWSER_SANDBOX === "0";
+
+export const windowsChromeExecutable = Effect.fn("PreviewBrowserHost.windowsChromeExecutable")(
+  function* () {
+    const env = yield* HostProcess.Environment;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    for (const root of new Set([env.PROGRAMFILES, env["PROGRAMFILES(X86)"], env.LOCALAPPDATA])) {
+      if (!root || !path.isAbsolute(root)) continue;
+      const executable = path.join(root, "Google", "Chrome", "Application", "chrome.exe");
+      const isFile = yield* fs.stat(executable).pipe(
+        Effect.map((info) => info.type === "File"),
+        Effect.orElseSucceed(() => false),
+      );
+      if (isFile) return executable;
+    }
+    return undefined;
+  },
+);
 
 /** Set on Ubuntu 23.10+: unprivileged user namespaces need an AppArmor profile. */
 const USERNS_RESTRICTION = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";

@@ -466,7 +466,7 @@ const SHELF_COPY = {
     expand: msg("Expands the working threads."),
   },
   snoozed: {
-    label: msg({ context: "thread list section" })`Snoozed`,
+    label: msg({ context: "thread list section" })`Pending`,
     count: ({ count }: { count: number }) =>
       msg`${plural(
         { count },
@@ -1352,10 +1352,17 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           ...(swipeActions.secondary === "snooze"
             ? [
                 {
+                  id: "snooze:indefinite",
+                  title: gt`Move to Pending`,
+                  image: "clock",
+                },
+                {
                   id: "snooze",
                   title: gt({ context: "verb, thread action" })`Snooze`,
                   image: "clock",
-                  subactions: snoozePresetActions,
+                  subactions: snoozePresetActions.filter(
+                    (action) => action.id !== "snooze:indefinite",
+                  ),
                 },
               ]
             : []),

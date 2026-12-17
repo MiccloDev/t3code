@@ -64,7 +64,9 @@ interface Options {
   readonly diagnose?: (executable: string, cause: unknown) => Promise<unknown>;
   readonly env?: NodeJS.ProcessEnv;
   /** Names Chrome in the browser's own user agent, which is all a service worker ever sends. */
-  readonly chrome: { readonly version: string; readonly platform: NodeJS.Platform };
+  readonly chrome:
+    | { readonly version: string; readonly platform: NodeJS.Platform }
+    | { readonly installed: true };
   /** Closes the shared browser once it has held no context for this long. */
   readonly idleBrowserMs?: number;
   readonly onContextClose?: (context: BrowserContext) => void;
@@ -85,7 +87,7 @@ const UA_SYSTEMS: Partial<Record<NodeJS.Platform, string>> = {
 
 const chromeToken = (major: string) => `Chrome/${major}.0.0.0`;
 
-const chromeUserAgent = (chrome: Options["chrome"]) => {
+const chromeUserAgent = (chrome: Extract<Options["chrome"], { version: string }>) => {
   const major = /^\d+/.exec(chrome.version)?.[0];
   const system = UA_SYSTEMS[chrome.platform];
   return major && system
@@ -150,7 +152,9 @@ export class ServerBrowserContexts {
     const executable = await this.options.executable();
     const env = this.options.env ?? process.env;
     // A page's override never reaches its workers, so the browser itself must name Chrome.
-    const userAgent = chromeUserAgent(this.options.chrome);
+    const chrome = this.options.chrome;
+    const installed = "installed" in chrome;
+    const userAgent = installed ? null : chromeUserAgent(chrome);
     return {
       executable,
       env,
@@ -160,7 +164,9 @@ export class ServerBrowserContexts {
         "--disable-blink-features=AutomationControlled",
         ...(userAgent ? [`--user-agent=${userAgent}`] : []),
       ],
-      ignoreDefaultArgs: ["--enable-automation"],
+      ignoreDefaultArgs: installed
+        ? ["--enable-automation", "--password-store=basic", "--use-mock-keychain"]
+        : ["--enable-automation"],
       headless: true,
       // Only an explicit operator opt-out disables sandboxing. Launch errors never do.
       chromiumSandbox: !sandboxDisabled(env),
@@ -187,7 +193,7 @@ export class ServerBrowserContexts {
         const browser = await this.launch(executable, (executablePath) =>
           chromium.launch({ ...options, executablePath }),
         );
-        stubWorkerBadges(browser);
+        if (!("installed" in this.options.chrome)) stubWorkerBadges(browser);
         browser.on("disconnected", () => {
           if (this.browser === launched) this.browser = undefined;
         });
@@ -275,7 +281,7 @@ export class ServerBrowserContexts {
         executablePath,
       }),
     );
-    stubWorkerBadges(context);
+    if (!("installed" in this.options.chrome)) stubWorkerBadges(context);
     return context;
   }
 

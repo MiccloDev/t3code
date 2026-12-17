@@ -205,6 +205,18 @@ export function buildThreadActionMenuItems(
             : { id: "settle" as const, label: resolve(msg("Settle thread")), icon: "circle-check" },
         ]
       : []),
+    ...(state.supports.snooze &&
+    !state.isSnoozed &&
+    state.snoozePresets.some((preset) => preset.id === "indefinite")
+      ? [
+          {
+            id: "snooze:indefinite" as const,
+            label: resolve(msg("Move to Pending")),
+            icon: "clock",
+            disabled: !state.canSnoozeNow,
+          },
+        ]
+      : []),
     ...(state.supports.snooze
       ? [
           state.isSnoozed
@@ -215,15 +227,19 @@ export function buildThreadActionMenuItems(
                 icon: "clock",
                 disabled: !state.canSnoozeNow,
                 children: [
-                  ...state.snoozePresets.map((preset) => ({
-                    id: `snooze:${preset.id}` as const,
-                    label: preset.label,
-                    detail: preset.whenLabel,
-                  })),
+                  ...state.snoozePresets
+                    .filter((preset) => preset.id !== "indefinite")
+                    .map((preset) => ({
+                      id: `snooze:${preset.id}` as const,
+                      label: preset.label,
+                      detail: preset.whenLabel,
+                    })),
                   {
                     id: "snooze:custom" as const,
                     label: resolve(msg("Custom…")),
-                    separatorBefore: state.snoozePresets.length > 0,
+                    separatorBefore: state.snoozePresets.some(
+                      (preset) => preset.id !== "indefinite",
+                    ),
                   },
                 ],
               },

@@ -7680,7 +7680,7 @@
   "1c8202dc72ed807c": "Fixadas",
   "3b9253caa570fffe": "Ativas",
   "abfca5724188e907": "Trabalhando",
-  "738ac7479292dfc6": "Adiadas",
+  "ec7763e53cab5759": "Pendentes",
   "663f4b255cfd45d7": "Concluídas",
   "3fa8f2db539948b2": "Carregando",
   "b655b62eded46c1a": "Não foi possível carregar threads mais antigas. Tentar novamente",
@@ -22445,5 +22445,7 @@
         "other": [["count"], " outras aguardam fora deste filtro."]
       }
     ]
-  ]
+  ],
+  "7e9756c206a36d27": "Só modelos locais",
+  "d614957eb11b037c": "Mover para Pendentes"
 }

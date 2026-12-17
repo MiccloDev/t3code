@@ -67,6 +67,69 @@ const requestsFrom = (
     }),
   );
 
+it.effect("routes a shared Chrome tab only to its consenting thread and forgets it on detach", () =>
+  Effect.gen(function* () {
+    const broker = yield* makeBroker;
+    const chrome = PreviewTabId.make("shared-chrome-example");
+    const builtIn = PreviewTabId.make("built-in");
+    const connect = (clientId: string, tabId: PreviewTabId, shared = false) =>
+      Effect.gen(function* () {
+        const ready = yield* Deferred.make<void>();
+        const host = yield* broker.connect(
+          makeHost({ clientId, ...(shared ? { supportedOperations: ["status", "click"] } : {}) }),
+          shared ? { sharedChromeTab: { threadId: scope.thread.threadId, tabId } } : {},
+        );
+        const fiber = yield* Stream.runForEach(host, (event) =>
+          event.type === "connected"
+            ? Deferred.succeed(ready, undefined)
+            : broker.respond({
+                clientId,
+                connectionId: event.connectionId,
+                requestId: event.request.requestId,
+                ok: true,
+                result: { tabId, target: event.request.tabId },
+              }),
+        ).pipe(Effect.forkScoped);
+        yield* Deferred.await(ready);
+        return fiber;
+      });
+    yield* connect("built-in-host", builtIn);
+    const status = { scope, operation: "status", input: {} } as const;
+    expect(yield* broker.invoke(status)).toMatchObject({ tabId: builtIn });
+    const share = yield* connect("chrome-host", chrome, true);
+    expect(yield* broker.invoke(status)).toEqual({ tabId: chrome, target: chrome });
+    expect(yield* broker.invoke({ ...status, tabId: builtIn })).toMatchObject({ tabId: builtIn });
+    expect(yield* broker.invoke({ ...status, operation: "open" })).toMatchObject({
+      tabId: builtIn,
+    });
+    const other = { ...scope, thread: { ...scope.thread, threadId: ThreadId.make("other") } };
+    const subagent = { ...scope, thread: { ...scope.thread, subagent: true } };
+    const outside = {
+      ...scope,
+      client: { sessionId: "external", label: "External", access: "full-access" as const },
+    };
+    expect(yield* broker.invoke({ ...status, scope: other })).toMatchObject({ tabId: builtIn });
+    for (const caller of [other, subagent, outside]) {
+      const result = yield* Effect.result(
+        broker.invoke({ ...status, scope: caller, tabId: chrome }),
+      );
+      expect(Result.isFailure(result) && result.failure._tag).toBe(
+        "PreviewAutomationNoAvailableHostError",
+      );
+    }
+    const unsupported = yield* Effect.result(broker.invoke({ ...status, operation: "evaluate" }));
+    expect(Result.isFailure(unsupported) && unsupported.failure._tag).toBe(
+      "PreviewAutomationNoAvailableHostError",
+    );
+    yield* Fiber.interrupt(share);
+    expect(yield* broker.invoke(status)).toEqual({ tabId: builtIn, target: builtIn });
+    const revoked = yield* Effect.result(broker.invoke({ ...status, tabId: chrome }));
+    expect(Result.isFailure(revoked) && revoked.failure._tag).toBe(
+      "PreviewAutomationNoAvailableHostError",
+    );
+  }),
+);
+
 it.effect("atomically registers a connected host and correlates its response", () =>
   Effect.gen(function* () {
     const broker = yield* makeBroker;

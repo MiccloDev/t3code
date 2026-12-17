@@ -14,6 +14,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
+import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/client-runtime/state/thread-settled";
 import * as shelfHooks from "../state/olderSettledShelf";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../lib/workspaceFocus";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -810,6 +811,46 @@ describe("sidebar settle and advance", () => {
 });
 
 describe("sidebar thread menu", () => {
+  it("keeps a pending thread out of the sidebar until the Pending section is opened", async () => {
+    using cleanup = new DisposableStack();
+    const local = project("pending-project");
+    const active = { ...threadShell(local.id, 0), title: "Active task" };
+    const pending = {
+      ...threadShell(local.id, 1),
+      title: "Waiting on follow-up",
+      snoozedAt: "2026-07-01T00:00:00.000Z",
+      snoozedUntil: INDEFINITE_SNOOZE_UNTIL,
+    };
+    vi.mocked(useProjects).mockReturnValue([local]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([active, pending]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([[local.environmentId, {} as EnvironmentServerConfig]]),
+    );
+    const preferenceKey = "t3code:sidebar:snoozed-expanded";
+    const prior = localStorage.getItem(preferenceKey);
+    localStorage.removeItem(preferenceKey);
+    cleanup.defer(() => {
+      if (prior === null) localStorage.removeItem(preferenceKey);
+      else localStorage.setItem(preferenceKey, prior);
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    const shelf = screen.getByRole("button", { name: /^Pending/ });
+    await expect.element(screen.getByText("Active task").first()).toBeVisible();
+    await expect.element(shelf).toHaveAttribute("aria-expanded", "false");
+    await expect.element(screen.getByText("Waiting on follow-up")).not.toBeInTheDocument();
+    await shelf.click();
+    await expect.element(shelf).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByText("Waiting on follow-up").first()).toBeVisible();
+  });
+
   it("tells the menu whether the keyboard opened it", async () => {
     const activeProject = project("active");
     const thread = threadShell(activeProject.id, 0);

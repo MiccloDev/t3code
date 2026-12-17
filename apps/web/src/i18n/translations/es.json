@@ -7680,7 +7680,7 @@
   "1c8202dc72ed807c": "Fijados",
   "3b9253caa570fffe": "Activos",
   "abfca5724188e907": "En curso",
-  "738ac7479292dfc6": "Pospuestos",
+  "ec7763e53cab5759": "Pendientes",
   "663f4b255cfd45d7": "Resueltos",
   "3fa8f2db539948b2": "Cargando",
   "b655b62eded46c1a": "No se pudieron cargar los hilos anteriores. Reintentar",
@@ -22429,5 +22429,7 @@
         "other": [["count"], " más esperan fuera de este filtro."]
       }
     ]
-  ]
+  ],
+  "7e9756c206a36d27": "Solo modelos locales",
+  "d614957eb11b037c": "Mover a Pendientes"
 }

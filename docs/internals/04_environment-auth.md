@@ -43,6 +43,15 @@ model.
 
 ## Non-standard principals
 
+The [Windows Chrome bridge](../../apps/server/src/preview/SharedChromeTab.ts)
+is not an environment client. Chrome launches its allowlisted Native Messaging
+helper, which authenticates the local desktop listener. Manual sharing is
+confined to the document chosen by a Chrome extension action. Background access
+instead requires a saved origin plus Chrome's optional host permission, and
+never adopts an existing tab just because it's in a T3 group. The broker routes
+only local threads; the extension binds its own background tabs to the calling
+thread and checks permission again before accessing the document after redirects.
+
 - **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)
   issues HMAC tokens bound to one share in the thread projection—never `SessionStore` rows—so no
   RPC, WebSocket, or MCP route can accept one. Closing, replacing, or archiving the share revokes

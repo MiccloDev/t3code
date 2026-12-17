@@ -8436,7 +8436,7 @@
   "1c8202dc72ed807c": "Przypięte",
   "3b9253caa570fffe": "Aktywne",
   "abfca5724188e907": "Pracujące",
-  "738ac7479292dfc6": "Uśpione",
+  "ec7763e53cab5759": "Oczekujące",
   "663f4b255cfd45d7": "Dokończone",
   "3fa8f2db539948b2": "Wczytywanie",
   "b655b62eded46c1a": "Nie udało się wczytać starszych wątków. Ponów",
@@ -24046,5 +24046,7 @@
         "other": [["count"], " kolejnych czeka poza tym filtrem."]
       }
     ]
-  ]
+  ],
+  "7e9756c206a36d27": "Tylko modele lokalne",
+  "d614957eb11b037c": "Przenieś do oczekujących"
 }

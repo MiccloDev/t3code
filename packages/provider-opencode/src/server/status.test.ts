@@ -920,6 +920,13 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
         Effect.succeed([
           { providerID: "opencode", id: "big-pickle", name: "Big Pickle", variants: [] },
           {
+            providerID: "local-gateway",
+            providerName: "Local models",
+            id: "big-pickle",
+            name: "Big Pickle",
+            variants: [],
+          },
+          {
             providerID: "opencode",
             id: "space-bunny-free",
             name: "Space Bunny Free",
@@ -949,8 +956,13 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
         ["compact"],
       );
       NodeAssert.deepEqual(
-        snapshot.models.map((model) => model.slug),
-        ["opencode/big-pickle", "opencode-go/deepseek-v4.1-flash", "opencode/space-bunny-free"],
+        snapshot.models.map(({ slug, subProvider }) => [slug, subProvider]),
+        [
+          ["opencode/big-pickle", "OpenCode Zen"],
+          ["local-gateway/big-pickle", "Local models"],
+          ["opencode-go/deepseek-v4.1-flash", "OpenCode Go"],
+          ["opencode/space-bunny-free", "OpenCode Zen"],
+        ],
       );
       const variant = snapshot.models.find((model) => model.slug === "opencode/space-bunny-free")
         ?.capabilities?.optionDescriptors?.[0];

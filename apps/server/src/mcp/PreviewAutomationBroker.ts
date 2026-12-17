@@ -43,11 +43,17 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 const HOST_RESPONSE_GRACE_MS = 1_000;
+export const SHARED_CHROME_TAB_PREFIX = "shared-chrome-";
+export const TASK_CHROME_TAB_PREFIX = "task-chrome-";
+export const isChromeTabId = (tabId: PreviewTabId | undefined) =>
+  tabId?.startsWith(SHARED_CHROME_TAB_PREFIX) === true ||
+  tabId?.startsWith(TASK_CHROME_TAB_PREFIX) === true;
 
 export interface PreviewAutomationInvokeInput {
   readonly scope: McpInvocationContext.McpThreadInvocationScope;
   readonly operation: PreviewAutomationOperation;
   readonly input: unknown;
+  readonly browser?: "chrome";
   readonly tabId?: PreviewTabId;
   readonly timeoutMs?: number;
   /** Background metadata reads must not change the agent's current tab. */
@@ -57,6 +63,12 @@ export interface PreviewAutomationInvokeInput {
 
 export interface PreviewAutomationConnectOptions {
   readonly preferred?: boolean;
+  /** Only trusted, in-process registration sets this. Never accepted from client RPC. */
+  readonly sharedChromeTab?: {
+    readonly threadId: McpInvocationContext.McpThreadCaller["threadId"];
+    readonly tabId: PreviewTabId;
+  };
+  readonly taskChrome?: boolean;
 }
 
 export class PreviewAutomationBroker extends Context.Service<
@@ -83,6 +95,8 @@ interface ClientConnection {
   readonly supportedOperations: ReadonlySet<PreviewAutomationOperation>;
   readonly focused: boolean;
   readonly preferred: boolean;
+  readonly sharedChromeTab: PreviewAutomationConnectOptions["sharedChromeTab"];
+  readonly taskChrome: boolean;
   readonly liveTabs: NonNullable<PreviewAutomationHostFocus["liveTabs"]>;
   readonly focusOrder: number;
   readonly queue: Queue.Queue<PreviewAutomationStreamEvent, Cause.Done>;
@@ -235,6 +249,13 @@ const classifyResponseError = (
     cause: error,
   };
   switch (error._tag) {
+    case "ChromeSiteApprovalRequired":
+      return new PreviewAutomationExecutionError({
+        ...context,
+        ...remoteDiagnostics,
+        reason:
+          "This site isn’t approved in Chrome. Add its origin in the T3 Chrome extension, then retry.",
+      });
     case "PreviewAutomationRecordingDesktopUpdateRequiredError":
       return new PreviewAutomationRecordingDesktopUpdateRequiredError({
         threadId: context.threadId,
@@ -431,6 +452,8 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       supportedOperations: new Set(host.supportedOperations ?? PREVIEW_AUTOMATION_V1_OPERATIONS),
       focused: false,
       preferred: options?.preferred ?? false,
+      sharedChromeTab: options?.sharedChromeTab,
+      taskChrome: options?.taskChrome === true,
       liveTabs: [],
       focusOrder: 0,
       queue,
@@ -466,7 +489,23 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       Stream.unwrap(
         Effect.acquireRelease(acquireConnection(host, options), (connection) =>
           disconnect(connection.clientId, connection.queue),
-        ).pipe(Effect.map((connection) => Stream.fromQueue(connection.queue))),
+        ).pipe(
+          Effect.map((connection) => {
+            const events = Stream.fromQueue(connection.queue);
+            if (!connection.sharedChromeTab && !connection.taskChrome) return events;
+            // Don't deliver a queued action after its caller cancels or times out.
+            return events.pipe(
+              Stream.rechunk(1),
+              Stream.filterEffect((event) =>
+                event.type === "connected"
+                  ? Effect.succeed(true)
+                  : SynchronizedRef.get(state).pipe(
+                      Effect.map((current) => current.pending.has(event.request.requestId)),
+                    ),
+              ),
+            );
+          }),
+        ),
       ),
     ),
   );
@@ -541,7 +580,16 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       const assignmentKey = hostAssignmentKey(input.scope);
       const assigned = assignments.get(assignmentKey);
       const assignedConnection = assigned ? current.clients.get(assigned.clientId) : undefined;
-      const hasLiveAssignment = assignedConnection?.environmentId === input.scope.environmentId;
+      const allowsChrome = input.scope.client === undefined && input.scope.thread.subagent !== true;
+      const taskChromeRequested =
+        input.browser === "chrome" ||
+        input.tabId?.startsWith(TASK_CHROME_TAB_PREFIX) === true ||
+        (input.tabId === undefined &&
+          input.operation !== "open" &&
+          assignedConnection?.taskChrome === true);
+      const hasLiveAssignment =
+        assignedConnection?.environmentId === input.scope.environmentId &&
+        (!assignedConnection.taskChrome || taskChromeRequested);
       // Pin interactions to one desktop runtime so cookie/DOM state cannot jump between hosts.
       const ownsTargetTab = (host: ClientConnection, visibleOnly = false) =>
         host.liveTabs.some(
@@ -550,29 +598,53 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
             (!visibleOnly || tab.visible === true) &&
             (input.tabId === undefined || tab.tabId === input.tabId),
         );
-      const connection =
-        hasLiveAssignment && supportsOperation(assignedConnection, input.operation)
-          ? assignedConnection
-          : hasLiveAssignment
-            ? undefined
-            : Array.from(current.clients.values())
-                .filter(
-                  (host) =>
-                    host.environmentId === input.scope.environmentId &&
-                    supportsOperation(host, input.operation),
-                )
-                .sort(
-                  (left, right) =>
-                    Number(input.tabId !== undefined && ownsTargetTab(right)) -
-                      Number(input.tabId !== undefined && ownsTargetTab(left)) ||
-                    Number(right.preferred) - Number(left.preferred) ||
-                    Number(ownsTargetTab(right, true)) - Number(ownsTargetTab(left, true)) ||
-                    Number(ownsTargetTab(right)) - Number(ownsTargetTab(left)) ||
-                    Number(right.focused) - Number(left.focused) ||
-                    right.focusOrder - left.focusOrder,
-                )[0];
+      const hosts = Array.from(current.clients.values());
+      const sharedChrome = hosts.find(
+        (host) =>
+          host.sharedChromeTab !== undefined &&
+          host.environmentId === input.scope.environmentId &&
+          host.sharedChromeTab.threadId === input.scope.thread.threadId &&
+          allowsChrome &&
+          input.operation !== "open" &&
+          (input.tabId === undefined || input.tabId === host.sharedChromeTab.tabId),
+      );
+      let connection: ClientConnection | undefined;
+      if (taskChromeRequested) {
+        if (allowsChrome)
+          connection = hosts.find(
+            (host) =>
+              host.taskChrome &&
+              host.environmentId === input.scope.environmentId &&
+              supportsOperation(host, input.operation),
+          );
+      } else if (sharedChrome) {
+        if (supportsOperation(sharedChrome, input.operation)) connection = sharedChrome;
+      } else if (!isChromeTabId(input.tabId)) {
+        connection = hasLiveAssignment
+          ? supportsOperation(assignedConnection, input.operation)
+            ? assignedConnection
+            : undefined
+          : hosts
+              .filter(
+                (host) =>
+                  host.environmentId === input.scope.environmentId &&
+                  host.sharedChromeTab === undefined &&
+                  !host.taskChrome &&
+                  supportsOperation(host, input.operation),
+              )
+              .sort(
+                (left, right) =>
+                  Number(input.tabId !== undefined && ownsTargetTab(right)) -
+                    Number(input.tabId !== undefined && ownsTargetTab(left)) ||
+                  Number(right.preferred) - Number(left.preferred) ||
+                  Number(ownsTargetTab(right, true)) - Number(ownsTargetTab(left, true)) ||
+                  Number(ownsTargetTab(right)) - Number(ownsTargetTab(left)) ||
+                  Number(right.focused) - Number(left.focused) ||
+                  right.focusOrder - left.focusOrder,
+              )[0];
+      }
       if (!connection) {
-        if (!hasLiveAssignment) assignments.delete(assignmentKey);
+        if (!assignedConnection) assignments.delete(assignmentKey);
         return [undefined, { ...current, assignments }] as const;
       }
       // First open may install Chromium for ten minutes; keep it alive without replaying effects.
@@ -582,19 +654,23 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         assigned !== undefined &&
         assigned.connectionId === connection.connectionId &&
         assigned.queue === connection.queue;
-      assignments.set(assignmentKey, {
-        clientId: connection.clientId,
-        connectionId: connection.connectionId,
-        queue: connection.queue,
-        ...(canReuseAssignedTab && assigned.tabId !== undefined ? { tabId: assigned.tabId } : {}),
-        ...(canReuseAssignedTab && assigned.tabSequence !== undefined
-          ? { tabSequence: assigned.tabSequence }
-          : {}),
-      });
+      if (!connection.sharedChromeTab)
+        assignments.set(assignmentKey, {
+          clientId: connection.clientId,
+          connectionId: connection.connectionId,
+          queue: connection.queue,
+          ...(canReuseAssignedTab && assigned.tabId !== undefined ? { tabId: assigned.tabId } : {}),
+          ...(canReuseAssignedTab && assigned.tabSequence !== undefined
+            ? { tabSequence: assigned.tabSequence }
+            : {}),
+        });
 
       const requestSequence = current.requestSequence;
       const requestId = `preview-${requestSequence}`;
-      const tabId = input.tabId ?? (canReuseAssignedTab ? assigned.tabId : undefined);
+      const tabId =
+        connection.sharedChromeTab?.tabId ??
+        input.tabId ??
+        (canReuseAssignedTab ? assigned.tabId : undefined);
       const selectorDiagnostics = selectorDiagnosticsFromInput(input.input);
       const context: PreviewAutomationRequestErrorContext = {
         operation: input.operation,
@@ -623,6 +699,9 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         threadId: input.scope.thread.threadId,
         providerSessionId: input.scope.thread.providerSessionId,
         providerInstanceId: input.scope.thread.providerInstanceId,
+        ...(input.browser === "chrome" || input.tabId?.startsWith(TASK_CHROME_TAB_PREFIX)
+          ? { browser: "chrome" as const }
+          : {}),
       });
     }
     const { connection, requestId, requestContext, requestSequence } = route;
@@ -726,7 +805,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         },
       }),
     );
-    if (input.updateCurrentTab === false) return result;
+    if (input.updateCurrentTab === false || connection.sharedChromeTab) return result;
     if (input.operation === "close") {
       // A closed tab never becomes current; closing the current one leaves none.
       if (requestContext.tabId !== undefined) yield* rememberCurrentTab(null, requestContext.tabId);

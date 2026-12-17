@@ -1015,6 +1015,45 @@ it.effect("a server started without the desktop browser channel marks its tabs h
   ),
 );
 
+it.effect(
+  "a Windows desktop with installed Chrome streams even when Electron can host the tab",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { baseDir } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const app = path.join(baseDir, "Google", "Chrome", "Application");
+        yield* fs.makeDirectory(app, { recursive: true });
+        yield* fs.writeFileString(path.join(app, "chrome.exe"), "");
+
+        const desktopConfig = Layer.effect(
+          ServerConfig.ServerConfig,
+          Effect.map(ServerConfig.ServerConfig, (config) => ({
+            ...config,
+            mode: "desktop" as const,
+          })),
+        );
+        yield* Effect.gen(function* () {
+          desktopRendersNext = true;
+          const { tabId } = yield* ready;
+          const manager = yield* Manager.PreviewManager;
+          const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+          expect(sessions.find((session) => session.tabId === tabId)?.headless).toBe(true);
+          expect(desktopConnections).toHaveLength(0);
+        }).pipe(
+          Effect.provide(
+            ServerBrowser.layer.pipe(
+              Layer.provide(desktopConfig),
+              Layer.provide(Layer.succeed(HostProcess.Platform, "win32")),
+              Layer.provide(Layer.succeed(HostProcess.Environment, { PROGRAMFILES: baseDir })),
+            ),
+          ),
+        );
+      }),
+    ).pipe(Effect.provide(dependencies)),
+);
+
 it.effect("an agent's tab the reloaded desktop dropped goes back to the desktop", () =>
   Effect.scoped(
     Effect.gen(function* () {

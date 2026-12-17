@@ -66,12 +66,15 @@ NodeChildProcess.execFileSync(
   { stdio: "inherit" },
 );
 
-await waitForResources({
-  baseDir: desktopDir,
-  files: requiredFiles,
-  tcpHost: devServer.hostname,
-  tcpPort: port,
-});
+const waitForDesktopBuild = () =>
+  waitForResources({
+    baseDir: desktopDir,
+    files: requiredFiles,
+    tcpHost: devServer.hostname,
+    tcpPort: port,
+  });
+
+await waitForDesktopBuild();
 
 const childEnv = { ...process.env };
 delete childEnv.ELECTRON_RUN_AS_NODE;
@@ -207,9 +210,15 @@ function scheduleRestart() {
       .catch(() => undefined)
       .then(async () => {
         await stopApp();
+        if (shuttingDown) return;
+        // A rebuild can delete the entrypoint before writing its replacement.
+        await waitForDesktopBuild();
         if (!shuttingDown) {
           startApp();
         }
+      })
+      .catch((error) => {
+        console.error(error);
       });
   }, restartDebounceMs);
 }

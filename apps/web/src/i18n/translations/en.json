@@ -7541,7 +7541,7 @@
   "1c8202dc72ed807c": "Pinned",
   "3b9253caa570fffe": "Active",
   "abfca5724188e907": "Working",
-  "738ac7479292dfc6": "Snoozed",
+  "ec7763e53cab5759": "Pending",
   "663f4b255cfd45d7": "Settled",
   "3fa8f2db539948b2": "Loading",
   "b655b62eded46c1a": "Could not load older threads. Retry",
@@ -22137,5 +22137,7 @@
         "other": [["count"], " more wait outside this filter."]
       }
     ]
-  ]
+  ],
+  "7e9756c206a36d27": "Local only",
+  "d614957eb11b037c": "Move to Pending"
 }

@@ -391,7 +391,10 @@ function flattenOpenCodeModels(
         continue;
       }
 
-      const subProvider = nonEmptyTrimmed(provider.name);
+      const subProvider = subProviderLabelFor({
+        providerID: provider.id,
+        providerName: provider.name,
+      });
       const released = Date.parse(model.release_date);
       entries.push({
         model: {
@@ -533,15 +536,15 @@ export interface OpenCode2Model extends OpenCodeRelease {
   readonly variants: ReadonlyArray<{ readonly id: string }>;
 }
 
-// Sub-provider names distinguish overlapping catalog entries.
 function subProviderLabelFor(input: {
   readonly providerID: string;
   readonly providerName?: string;
 }): string | undefined {
-  const label = nonEmptyTrimmed(input.providerName) ?? input.providerID;
-  return label.toLowerCase() === OPENCODE_PRESENTATION.displayName.toLowerCase()
-    ? undefined
-    : label;
+  const name = nonEmptyTrimmed(input.providerName);
+  if (name) return name;
+  if (input.providerID === "opencode") return "OpenCode Zen";
+  if (input.providerID === "opencode-go") return "OpenCode Go";
+  return nonEmptyTrimmed(input.providerID);
 }
 
 const catalogFingerprint = (models: ReadonlyArray<OpenCode2Model>) =>

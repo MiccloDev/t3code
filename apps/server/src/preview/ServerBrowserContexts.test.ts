@@ -330,6 +330,24 @@ describe("ServerBrowserContexts", () => {
     await pool.close();
   });
 
+  it("launches installed Chrome with its own identity and a sandboxed persistent profile", async () => {
+    const context = makeContext();
+    launches.persistent.mockResolvedValue(context as unknown as BrowserContext);
+    const pool = new ServerBrowserContexts({ ...options(), chrome: { installed: true } });
+    await pool.contextFor("work");
+
+    const [directory, launch] = launches.persistent.mock.calls[0]!;
+    expect(directory).toBe(NodePath.join("/test/profiles", "work"));
+    expect(launch).toMatchObject({
+      executablePath: "/test/chromium",
+      chromiumSandbox: true,
+      headless: true,
+    });
+    expect(launch?.args?.some((arg) => arg.startsWith("--user-agent="))).toBe(false);
+    expect(launch?.ignoreDefaultArgs).toContain("--password-store=basic");
+    await pool.close();
+  });
+
   it("retries a failed startup on a later request with sandboxing still enabled", async () => {
     const browser = makeBrowser();
     launches.launch
