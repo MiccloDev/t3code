@@ -22453,5 +22453,12 @@
   "163d9fab10fee277": "Estimated from message length and stream duration",
   "c777dcec7fc957e8": [["tokens"], " tokens"],
   "1a53816556d413dc": [["speed"], " t/s"],
-  "b5b68deaad5f1d9b": "Strata"
+  "b5b68deaad5f1d9b": "Strata",
+  "b907805ac3332141": "Observar una ventana",
+  "95be9183d2878d55": "Detener vista previa",
+  "d347b30650d713d1": "No se pudo mostrar la ventana. Revisa los permisos de grabación de pantalla y vuelve a intentarlo.",
+  "5bec0fd693ff8065": "Iniciando vista previa…",
+  "74ca9a34f7e7d50b": "Vista previa en directo",
+  "88d8c66a3227e549": "Solo se comparten las capturas que adjuntes.",
+  "49198cb64078ed76": "Adjuntar captura"
 }

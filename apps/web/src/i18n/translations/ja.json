@@ -21456,5 +21456,12 @@
   "163d9fab10fee277": "Estimated from message length and stream duration",
   "c777dcec7fc957e8": [["tokens"], " tokens"],
   "1a53816556d413dc": [["speed"], " t/s"],
-  "b5b68deaad5f1d9b": "Strata"
+  "b5b68deaad5f1d9b": "Strata",
+  "b907805ac3332141": "ウィンドウを表示",
+  "95be9183d2878d55": "プレビューを停止",
+  "d347b30650d713d1": "このウィンドウをプレビューできません。画面収録の権限を確認して、もう一度お試しください。",
+  "5bec0fd693ff8065": "プレビューを開始中…",
+  "74ca9a34f7e7d50b": "ライブプレビュー",
+  "88d8c66a3227e549": "添付した画像だけが共有されます。",
+  "49198cb64078ed76": "画像を添付"
 }

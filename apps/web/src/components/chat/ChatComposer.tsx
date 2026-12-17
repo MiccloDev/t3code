@@ -162,6 +162,7 @@ import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
 import { ComposerSpeechButton, ComposerSpeechRecordingPill } from "./ComposerSpeechButton";
+import { DesktopWatch, DesktopWatchButton, type DesktopWatchHandle } from "./DesktopWatch";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { shortcutLabelForCommand, type ShortcutMatchContext } from "../../keybindings";
 import {
@@ -1194,6 +1195,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const pasteAsTextShortcutUntilRef = useRef(0);
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerAttachInputRef = useRef<HTMLInputElement>(null);
+  const desktopWatchRef = useRef<DesktopWatchHandle>(null);
   const composerSurfaceRef = useRef<HTMLDivElement>(null);
   const providerInputRejectedRef = useRef(false);
   const composerSelectLockRef = useRef(false);
@@ -1349,6 +1351,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       (supportsQuestionAttachments &&
         activePendingProgress.activeQuestion?.allowCustomAnswer !== false));
   const composerFooterHasWideActions = activePendingProgress !== null;
+  const canWatchWindow =
+    showComposerAttachAction &&
+    !isComposerCollapsedMobile &&
+    !activePendingProgress &&
+    typeof navigator.mediaDevices?.getDisplayMedia === "function";
 
   const editPromptFromTraits = (edit: (prompt: string) => string) => {
     const currentPrompt = getComposerDraft(composerDraftTarget)?.prompt ?? "";
@@ -4177,6 +4184,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   />
                 )}
 
+              {canWatchWindow ? (
+                <DesktopWatch
+                  key={attachmentTargetKey}
+                  ref={desktopWatchRef}
+                  onAttach={addComposerAttachmentsAndFocus}
+                />
+              ) : null}
               {composerAttachmentMediaRow}
 
               {composerAttachmentFileList}
@@ -4333,7 +4347,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 )}
               >
                 {composerAttachButton && !dictationTakesFooter ? (
-                  <div className="me-2">{composerAttachButton}</div>
+                  <div className="me-2 flex items-center">
+                    {composerAttachButton}
+                    {canWatchWindow ? (
+                      <DesktopWatchButton onStart={() => desktopWatchRef.current?.start()} />
+                    ) : null}
+                  </div>
                 ) : null}
                 <div
                   data-chat-composer-actions="right"

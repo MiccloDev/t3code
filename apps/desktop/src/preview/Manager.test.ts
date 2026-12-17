@@ -1,5 +1,6 @@
 import { it as effectIt } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type {
   DesktopPreviewFindResultEvent,
@@ -275,7 +276,7 @@ const managerLayer = (
         ? layerFileSystem
         : Layer.succeed(FileSystem.FileSystem, artifacts.fileSystem),
     ),
-    Layer.provideMerge(Path.layer),
+    Layer.provideMerge(artifacts === undefined ? Path.layer : NodePath.layer),
     Layer.provideMerge(NodeCrypto.layer),
     Layer.provideMerge(Layer.succeed(HostProcess.Platform, platform)),
   );
@@ -298,7 +299,12 @@ interface TestCapturedPreviewImage {
 }
 
 type TestDisplayMediaHandler = (
-  request: { readonly frame: { readonly frameTreeNodeId: number } | null },
+  request: {
+    readonly frame: { readonly frameTreeNodeId: number } | null;
+    readonly userGesture?: boolean;
+    readonly videoRequested?: boolean;
+    readonly audioRequested?: boolean;
+  },
   callback: (streams: { video?: unknown }) => void,
 ) => void;
 
@@ -3215,6 +3221,51 @@ describe("PreviewManager", () => {
     ),
   );
 
+  effectIt.effect("only lets the current main frame pick a window with a video-only gesture", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        const host = makeTestHostWebContents();
+        const source = { id: "window:44:0" } as Electron.DesktopCapturerSource;
+        const picker = vi.fn(async () => source);
+        let closed = false;
+        yield* manager.setMainWindow(
+          {
+            isDestroyed: () => closed,
+            once: vi.fn(),
+            webContents: host,
+          } as never,
+          picker,
+        );
+        const grant = (options: Partial<Parameters<TestDisplayMediaHandler>[0]>) =>
+          Effect.promise(
+            () =>
+              new Promise<{ video?: unknown }>((resolve) => {
+                host.displayMediaHandler()!(
+                  {
+                    frame: host.mainFrame,
+                    videoRequested: true,
+                    userGesture: true,
+                    audioRequested: false,
+                    ...options,
+                  },
+                  resolve,
+                );
+              }),
+          );
+        expect(yield* grant({ frame: { frameTreeNodeId: 99 } })).toEqual({});
+        expect(yield* grant({ userGesture: false })).toEqual({});
+        expect(yield* grant({ audioRequested: true })).toEqual({});
+        expect(picker).not.toHaveBeenCalled();
+        expect(yield* grant({})).toEqual({ video: source });
+        picker.mockImplementationOnce(async () => {
+          closed = true;
+          return source;
+        });
+        expect(yield* grant({})).toEqual({});
+      }),
+    ),
+  );
+
   effectIt.effect("continues native recording when the source warmup fails", () =>
     withManager((manager) =>
       Effect.gen(function* () {
@@ -3905,7 +3956,7 @@ describe("PreviewManager", () => {
         manager: PreviewManager.PreviewManager["Service"],
         dir: string,
         fs: FileSystem.FileSystem,
-      ) => Effect.Effect<A, E, Scope.Scope | ChildProcessSpawner.ChildProcessSpawner>,
+      ) => Effect.Effect<A, E, Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | Path.Path>,
       wrapFileSystem: (fs: FileSystem.FileSystem) => FileSystem.FileSystem = (fs) => fs,
     ) =>
       Effect.gen(function* () {
@@ -3975,7 +4026,7 @@ describe("PreviewManager", () => {
           });
 
           const moved = yield* manager.saveRecording("tab_b", "video/webm", new Uint8Array([2]));
-          const name = moved.path.slice(moved.path.lastIndexOf("/") + 1);
+          const name = (yield* Path.Path).basename(moved.path);
           yield* fs.writeFileString(`${outside}/${name}`, "secret");
           yield* fs.rename(`${dir}/artifacts`, `${dir}/artifacts-old`);
           yield* fs.symlink(outside, `${dir}/artifacts`);

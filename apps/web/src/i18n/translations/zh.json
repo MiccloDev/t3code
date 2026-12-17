@@ -20929,5 +20929,12 @@
   "163d9fab10fee277": "Estimated from message length and stream duration",
   "c777dcec7fc957e8": [["tokens"], " tokens"],
   "1a53816556d413dc": [["speed"], " t/s"],
-  "b5b68deaad5f1d9b": "Strata"
+  "b5b68deaad5f1d9b": "Strata",
+  "b907805ac3332141": "观察窗口",
+  "95be9183d2878d55": "停止预览",
+  "d347b30650d713d1": "无法预览此窗口。请检查屏幕录制权限，然后重试。",
+  "5bec0fd693ff8065": "正在启动预览…",
+  "74ca9a34f7e7d50b": "实时预览",
+  "88d8c66a3227e549": "仅共享你附加的截图。",
+  "49198cb64078ed76": "附加截图"
 }

@@ -646,6 +646,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const displayMediaHandlerSessions = new WeakSet<Session>();
   let frameCaptureWindowOpen = true;
   let currentMainWindow: BrowserWindow | undefined;
+  let pickWindow: (() => Promise<Electron.DesktopCapturerSource | undefined>) | undefined;
   let mainWindowCleanupFiber: Fiber.Fiber<void, never> | undefined;
   const tabLifecycleLocks = new Map<
     string,
@@ -1772,6 +1773,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
 
   const setMainWindow = Effect.fn("PreviewManager.setMainWindow")(function* (
     window: BrowserWindow,
+    picker?: () => Promise<Electron.DesktopCapturerSource | undefined>,
   ) {
     if (mainWindowCleanupFiber) {
       yield* Fiber.join(mainWindowCleanupFiber);
@@ -1786,10 +1788,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         }
         yield* Ref.set(mainWindowRef, Option.some(window));
         currentMainWindow = window;
+        pickWindow = picker;
+        if (picker) installDisplayMediaRequestHandler(window.webContents.session);
         frameCaptureWindowOpen = true;
         window.once("closed", () => {
           if (currentMainWindow !== window) return;
           currentMainWindow = undefined;
+          pickWindow = undefined;
           frameCaptureWindowOpen = false;
           mainWindowCleanupFiber = runFork(
             Effect.all([closeAllPictureInPicture(), stopAllRecordings()], {
@@ -3466,14 +3471,35 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     );
   });
 
-  // Only serve the tab armed by startRecording; pages must not capture independently.
+  // Electron has one handler per session. Armed tab recordings never open the desktop picker.
   const installDisplayMediaRequestHandler = (session: Session) => {
     if (displayMediaHandlerSessions.has(session)) return;
     displayMediaHandlerSessions.add(session);
     session.setDisplayMediaRequestHandler((request, callback) => {
       const armed = pendingRecording;
       if (!armed) {
-        callback({});
+        const owner = currentMainWindow;
+        const trusted = () =>
+          owner !== undefined &&
+          currentMainWindow === owner &&
+          !owner.isDestroyed() &&
+          owner.webContents.session === session &&
+          request.frame !== null &&
+          request.frame === owner.webContents.mainFrame;
+        if (
+          !pickWindow ||
+          !request.userGesture ||
+          !request.videoRequested ||
+          request.audioRequested ||
+          !trusted()
+        ) {
+          callback({});
+          return;
+        }
+        void pickWindow().then(
+          (source) => callback(source && trusted() ? { video: source } : {}),
+          () => callback({}),
+        );
         return;
       }
       if (armed.webContents.isDestroyed()) {
@@ -4076,7 +4102,10 @@ export type PreviewManagerError = typeof PreviewManagerError.Type;
 export class PreviewManager extends Context.Service<
   PreviewManager,
   {
-    readonly setMainWindow: (window: BrowserWindow) => Effect.Effect<void, PreviewManagerError>;
+    readonly setMainWindow: (
+      window: BrowserWindow,
+      picker?: () => Promise<Electron.DesktopCapturerSource | undefined>,
+    ) => Effect.Effect<void, PreviewManagerError>;
     readonly setForwardedShortcuts: (
       shortcuts: ReadonlyArray<PreviewForwardedShortcut>,
     ) => Effect.Effect<void>;

@@ -16,6 +16,12 @@ Available in the desktop app on **macOS**, **Windows**, and **Linux (Wayland)** 
 - **Sound, flash, and animation**: Each can be toggled independently in Settings.
 - **Customize shortcut**: Pick a modifier pair (macOS/Windows) or key chord in Settings (Linux uses key chords only).
 
+## Watch a window
+
+Select **Watch a window** beside the paperclip in chat and choose a window on this device. The preview stays local and has no audio. Choose **Attach frame** to add a still image to the draft, then type or dictate your question. The image follows the same upload rules as other attachments, including when connected to a remote environment.
+
+Select **Stop preview** or switch chats to stop watching. Stopping leaves any attached images in the draft. Remove them individually if you no longer need them.
+
 ## Linux Wayland desktops
 
 - **GNOME**: Installs the per-user **T3 Code SnapShots** extension (sign out and back in once to enable it; revoke via GNOME Extensions).

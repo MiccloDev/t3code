@@ -629,7 +629,33 @@ export const make = Effect.gen(function* () {
     );
     flushMainWindowBounds = flushBoundsPersist;
 
-    yield* previewManager.setMainWindow(window);
+    yield* previewManager.setMainWindow(window, async () => {
+      const sources = await Electron.desktopCapturer.getSources({
+        types: ["window"],
+        thumbnailSize: { width: 0, height: 0 },
+      });
+      if (window.isDestroyed()) return;
+      const self = window.getMediaSourceId();
+      const candidates = sources.filter(
+        (source) => source.id.startsWith("window:") && source.id !== self && source.name.trim(),
+      );
+      const selected = await runPromise(
+        electronMenu.showContextMenu({
+          window,
+          position: Option.none(),
+          source: Option.none(),
+          items: [
+            { id: "title", label: m(msg("Choose a window to preview")), disabled: true },
+            ...candidates.map(({ id, name }) => ({
+              id,
+              label: name.replace(/[\r\n\t]/g, " ").slice(0, 100),
+            })),
+            { id: "cancel", label: m(msg("Cancel")), separatorBefore: true },
+          ],
+        }),
+      );
+      return candidates.find(({ id }) => id === Option.getOrUndefined(selected));
+    });
     if (yield* Ref.get(desktopState.quitting)) {
       yield* electronWindow.destroyAll;
       return Option.none();

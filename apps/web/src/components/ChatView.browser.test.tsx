@@ -1933,6 +1933,64 @@ it("deleting a side chat with its Delete button does not add it to Reopen Closed
   ).toEqual(["diff"]);
 });
 
+it("shares only requested window frames and stops watching when the draft changes", async () => {
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const a = threadWithHistory("watch-a", 1);
+  const b = threadWithHistory("watch-b", 1);
+  using _environment = installFakeEnvironment([a, b]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1200, 800);
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${a.id}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  using _uploads = acceptAttachmentUploads();
+  const source = document.createElement("canvas");
+  source.width = 640;
+  source.height = 360;
+  const ctx = source.getContext("2d")!;
+  const capture = source.captureStream(5);
+  const late = source.captureStream(5);
+  using _streams = {
+    [Symbol.dispose]: () => {
+      for (const track of [...capture.getTracks(), ...late.getTracks()]) track.stop();
+    },
+  };
+  const pending = Promise.withResolvers<MediaStream>();
+  using picker = vi
+    .spyOn(navigator.mediaDevices, "getDisplayMedia")
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(capture);
+  const watch = page.getByRole("button", { name: "Watch a window" });
+  const stop = page.getByRole("button", { name: "Stop preview" });
+  const attach = page.getByRole("button", { name: "Attach frame" });
+  const image = page.getByRole("img", { name: /^window-.*\.png$/ });
+  await userEvent.click(watch);
+  await userEvent.click(stop);
+  pending.resolve(late);
+  await vi.waitFor(() => expect(late.getVideoTracks()[0]?.readyState).toBe("ended"));
+  await userEvent.click(watch);
+  ctx.fillStyle = "#27607e";
+  ctx.fillRect(0, 0, 640, 360);
+  await expect.element(attach).toBeVisible();
+  expect(picker).toHaveBeenLastCalledWith(expect.objectContaining({ audio: false }));
+  expect(image.query()).toBeNull();
+  await userEvent.click(attach);
+  await expect.element(image).toBeVisible();
+  await router.navigate({ to: `/${ENVIRONMENT_ID}/${b.id}` });
+  await expect.element(stop).not.toBeInTheDocument();
+  await expect.element(image).not.toBeInTheDocument();
+  expect(capture.getVideoTracks()[0]?.readyState).toBe("ended");
+});
+
 it("keeps Caveman per chat and dispatches the chosen style without editing the message", async () => {
   const style = document.createElement("style");
   style.textContent = stylesheet;
