@@ -19,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 
 import * as DesktopAssets from "../app/DesktopAssets.ts";
+import { selectWindow } from "../assistant/WindowAssistant.ts";
 import * as DesktopClerk from "../app/DesktopClerk.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopPrimaryPaste from "../app/DesktopPrimaryPaste.ts";
@@ -654,7 +655,9 @@ export const make = Effect.gen(function* () {
           ],
         }),
       );
-      return candidates.find(({ id }) => id === Option.getOrUndefined(selected));
+      const source = candidates.find(({ id }) => id === Option.getOrUndefined(selected));
+      if (source && !window.isDestroyed()) selectWindow(window, source, environment.platform);
+      return source;
     });
     if (yield* Ref.get(desktopState.quitting)) {
       yield* electronWindow.destroyAll;

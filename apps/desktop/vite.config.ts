@@ -117,6 +117,7 @@ export default defineConfig({
         "src/electron/WindowsForegroundFocusWorker.ts",
         "src/snapShot/GlobalShiftShortcutWorker.ts",
         "src/snapShot/RegionSnapShotWorker.ts",
+        "src/assistant/WindowInputWorker.ts",
         "src/snapShot/SnapShotAccessibilityWorker.ts",
       ],
       clean: false,

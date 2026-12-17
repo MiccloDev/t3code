@@ -4188,6 +4188,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 <DesktopWatch
                   key={attachmentTargetKey}
                   ref={desktopWatchRef}
+                  environmentId={environmentId}
                   onAttach={addComposerAttachmentsAndFocus}
                 />
               ) : null}

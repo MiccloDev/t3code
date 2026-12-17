@@ -71,6 +71,7 @@ import {
   checkSnapShotShortcut,
   dismissSnapShotAnimation,
   getSnapShotState,
+  windowAssistant,
   setupSnapShot,
   previewSnapShotConfig,
   applySnapShotConfig,
@@ -125,6 +126,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(setClientSettings);
   yield* ipc.handle(getConnectionCatalog);
   yield* ipc.handle(getSnapShotState);
+  yield* ipc.handle(windowAssistant);
   yield* ipc.handle(setupSnapShot);
   yield* ipc.handle(previewSnapShotConfig);
   yield* ipc.handle(applySnapShotConfig);

@@ -16,6 +16,8 @@ import {
   type OrchestrationV2ProviderThread,
   type ProviderUploadFeedbackInput,
   type ThreadIssueLink,
+  type WindowAssistantRequest,
+  type WindowAssistantResponse,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
@@ -1965,6 +1967,25 @@ it("shares only requested window frames and stops watching when the draft change
     },
   };
   const pending = Promise.withResolvers<MediaStream>();
+  const assistant = vi.fn(
+    async (request: WindowAssistantRequest): Promise<WindowAssistantResponse> => {
+      if (request.kind === "connect")
+        return { kind: "ready", session: "fixture", models: ["Local vision"], control: true };
+      if (request.kind === "analyze")
+        return {
+          kind: "step",
+          proposal: "first",
+          step: {
+            action: "click",
+            x: 600,
+            y: 400,
+            note: "Click Save to keep your changes.",
+            text: "",
+          },
+        };
+      return { kind: "ok" };
+    },
+  );
   using picker = vi
     .spyOn(navigator.mediaDevices, "getDisplayMedia")
     .mockReturnValueOnce(pending.promise)
@@ -1977,18 +1998,65 @@ it("shares only requested window frames and stops watching when the draft change
   await userEvent.click(stop);
   pending.resolve(late);
   await vi.waitFor(() => expect(late.getVideoTracks()[0]?.readyState).toBe("ended"));
+  using _bridge = stubGlobal("desktopBridge", {
+    getLocalEnvironmentEnabled: () => true,
+    getLocalEnvironmentBootstraps: () => [],
+    getWindowZoomFactor: () => 1,
+    onMenuAction: () => () => undefined,
+    windowAssistant: assistant,
+  });
   await userEvent.click(watch);
   ctx.fillStyle = "#27607e";
   ctx.fillRect(0, 0, 640, 360);
+  ctx.fillStyle = "white";
+  ctx.fillRect(260, 150, 120, 60);
+  ctx.fillStyle = "#27607e";
+  ctx.font = "26px sans-serif";
+  ctx.fillText("Save", 290, 190);
   await expect.element(attach).toBeVisible();
   expect(picker).toHaveBeenLastCalledWith(expect.objectContaining({ audio: false }));
   expect(image.query()).toBeNull();
+  await userEvent.click(page.getByRole("button", { name: "Desktop assistant" }));
+  await userEvent.click(page.getByText("Control", { exact: true }));
+  const task = page.getByRole("textbox", { name: "Assistant task" });
+  await userEvent.fill(task, "Save my changes");
+  await userEvent.click(page.getByRole("button", { name: "Start", exact: true }));
+  const approve = page.getByRole("button", { name: "Approve step" });
+  await expect.element(approve).toBeVisible();
+  expect(assistant.mock.calls.some(([request]) => request.kind === "approve")).toBe(false);
+  await userEvent.click(page.getByRole("button", { name: "Adjust target" }));
+  await userEvent.click(approve);
+  expect(assistant).toHaveBeenCalledWith({
+    kind: "approve",
+    session: "fixture",
+    proposal: "first",
+    point: { x: expect.closeTo(500, -1), y: expect.closeTo(500, -1) },
+  });
+  await userEvent.click(page.getByRole("button", { name: "Pause", exact: true }));
+  expect(assistant).toHaveBeenLastCalledWith({ kind: "pause", session: "fixture" });
+  await userEvent.click(page.getByRole("button", { name: "Start", exact: true }));
+  await expect.element(approve).toBeVisible();
+  const video = document.querySelector("video")!;
+  const frame = Promise.withResolvers<void>();
+  video.requestVideoFrameCallback(() => frame.resolve());
+  ctx.fillStyle = "black";
+  ctx.fillRect(0, 0, 640, 360);
+  await frame.promise;
+  await userEvent.click(approve);
+  await expect
+    .element(page.getByText("Window changed or approval expired. Start again."))
+    .toBeVisible();
+  expect(assistant.mock.calls.filter(([request]) => request.kind === "approve")).toHaveLength(1);
+  await userEvent.click(page.getByRole("button", { name: "Previous frame" }));
+  await expect.element(page.getByRole("button", { name: "Next frame" })).toBeEnabled();
+  await expect.element(approve).not.toBeInTheDocument();
   await userEvent.click(attach);
   await expect.element(image).toBeVisible();
   await router.navigate({ to: `/${ENVIRONMENT_ID}/${b.id}` });
   await expect.element(stop).not.toBeInTheDocument();
   await expect.element(image).not.toBeInTheDocument();
   expect(capture.getVideoTracks()[0]?.readyState).toBe("ended");
+  expect(assistant).toHaveBeenLastCalledWith({ kind: "disconnect", session: "fixture" });
 });
 
 it("keeps Caveman per chat and dispatches the chosen style without editing the message", async () => {

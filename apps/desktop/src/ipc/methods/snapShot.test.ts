@@ -11,9 +11,32 @@ import {
   previewSnapShotConfig,
   applySnapShotConfig,
   snapShotRelativeFrame,
+  windowAssistant,
 } from "./snapShot.ts";
 
 describe("window capture IPC", () => {
+  it.effect("rejects window assistant commands from subframes and other windows", () => {
+    const mainFrame = {};
+    return Effect.gen(function* () {
+      const request = { kind: "connect" as const, label: "Example" };
+      for (const event of [
+        { sender: { id: 7 } },
+        { sender: { id: 7 }, senderFrame: {} },
+        { sender: { id: 8 }, senderFrame: mainFrame },
+      ]) {
+        assert(Exit.isFailure(yield* Effect.exit(windowAssistant.handler(request, event))));
+      }
+      assert.deepEqual(
+        yield* windowAssistant.handler(request, { sender: { id: 7 }, senderFrame: mainFrame }),
+        { kind: "unavailable" },
+      );
+    }).pipe(
+      Effect.provideService(ElectronWindow.ElectronWindow, {
+        main: Effect.succeedSome({ webContents: { id: 7, mainFrame } }),
+      } as ElectronWindow.ElectronWindow["Service"]),
+    );
+  });
+
   const configPreview = {
     id: "12345678-1234-1234-1234-123456789abc",
     path: "/config/niri/config.kdl",

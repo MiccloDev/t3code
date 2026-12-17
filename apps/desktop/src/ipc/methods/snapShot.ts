@@ -1,5 +1,7 @@
 import {
   DesktopPendingSnapShot,
+  WindowAssistantRequest,
+  WindowAssistantResponse,
   DesktopSnapShot as DesktopSnapShotSchema,
   DesktopSnapShotAnimationDestination,
   DesktopSnapShotId,
@@ -18,6 +20,7 @@ import { msg } from "gt-i18n";
 import type * as Electron from "electron";
 
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
+import { handleAssistant } from "../../assistant/WindowAssistant.ts";
 import * as ElectronDialog from "../../electron/ElectronDialog.ts";
 import * as DesktopSnapShot from "../../snapShot/DesktopSnapShot.ts";
 import { m } from "../../i18n/messages.ts";
@@ -73,6 +76,18 @@ export function snapShotRelativeFrame(
     height: (frame.height * zoom) / bounds.height,
   };
 }
+
+export const windowAssistant = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.WINDOW_ASSISTANT_CHANNEL,
+  payload: WindowAssistantRequest,
+  result: WindowAssistantResponse,
+  handler: Effect.fn("desktop.ipc.windowAssistant")(function* (request, event) {
+    const owner = yield* ensureTrustedSnapShotSender(event);
+    if (!event?.senderFrame || event.senderFrame !== owner.webContents.mainFrame)
+      return yield* new SnapShotIpcUnauthorizedSenderError();
+    return yield* Effect.promise(() => handleAssistant(owner, request));
+  }),
+});
 
 export const getSnapShotState = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.GET_SNAP_SHOT_STATE_CHANNEL,

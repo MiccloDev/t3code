@@ -119,6 +119,12 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   },
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   getClientPlatform: () => clientPlatform,
+  windowAssistant: (request) => ipcRenderer.invoke(IpcChannels.WINDOW_ASSISTANT_CHANNEL, request),
+  onWindowAssistantStop: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, session: string) => listener(session);
+    ipcRenderer.on(IpcChannels.WINDOW_ASSISTANT_STOP_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(IpcChannels.WINDOW_ASSISTANT_STOP_CHANNEL, handler);
+  },
   restartAudioService: () => ipcRenderer.invoke(IpcChannels.RESTART_AUDIO_SERVICE_CHANNEL),
   setNotificationBadge: (badge) =>
     ipcRenderer.invoke(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, badge),
