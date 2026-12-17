@@ -21,7 +21,11 @@ import { Badge } from "../ui/badge";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { cn } from "~/lib/utils";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
-import { ModelPickerContent, resolveModelPickerSelectedModel } from "./ModelPickerContent";
+import {
+  ModelPickerContent,
+  type LocalModelFilter,
+  resolveModelPickerSelectedModel,
+} from "./ModelPickerContent";
 import { retainedModelWhileProviderLocked } from "./ProviderModelPicker.logic";
 import { ChatGptSharingControl } from "./ChatGptSharingControl";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
@@ -131,7 +135,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
 }) {
   const composerFloatingLayerProps = useComposerMenuProps();
   const [uncontrolledIsMenuOpen, setUncontrolledIsMenuOpen] = useState(false);
-  const [localOnly, setLocalOnly] = useState(false);
+  const [localModelFilter, setLocalModelFilter] = useState<LocalModelFilter | null>(null);
   const isMenuOpen = props.open ?? uncontrolledIsMenuOpen;
   const registry = useContext(RegistryContext);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
@@ -304,8 +308,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const picker = (
     <ModelPickerContent
       searchInputRef={searchInputRef}
-      localOnly={localOnly}
-      onLocalOnlyChange={setLocalOnly}
+      localModelFilter={localModelFilter}
+      onLocalModelFilterChange={setLocalModelFilter}
       environmentId={props.environmentId}
       workspaceCwd={props.workspaceCwd ?? null}
       activeInstanceId={activeInstanceId}

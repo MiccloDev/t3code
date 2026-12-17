@@ -445,6 +445,8 @@ export interface ChatComposerProps {
   bannerItems: readonly ComposerBannerStackItem[];
   resumeCompactionTokens: number | null;
   keepFullHistory: boolean;
+  cavemanEnabled: boolean;
+  onToggleCaveman: () => void;
   onToggleKeepFullHistory: () => void;
   onUsageLimitsCommand?: (() => void) | undefined;
   sideChatAvailable?: boolean;
@@ -2829,6 +2831,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         workspaceCwd={gitCwd}
         routeKind={typeof composerDraftTarget === "string" ? "draft" : routeKind}
         routeThreadRef={routeThreadRef}
+        cavemanEnabled={props.cavemanEnabled}
+        onToggleCaveman={props.onToggleCaveman}
         draftId={typeof composerDraftTarget === "string" ? composerDraftTarget : draftId}
         selectedProvider={selectedProvider}
         selectedInstanceId={selectedInstanceId}

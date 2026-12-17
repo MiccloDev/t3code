@@ -1256,6 +1256,54 @@ describe("OpenCodeAdapterV2", () => {
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 
+  it.effect("aborts and fails a turn on its third OpenCode context compaction", () =>
+    Effect.gen(function* () {
+      const nativeEvents = asyncEventStream();
+      let promptId = "";
+      let aborts = 0;
+      const harness = yield* makeOpenCodeRuntimeHarness("compaction-guard", "root", {
+        event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
+        session: {
+          create: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
+          promptAsync: async (input: { messageID: string }) => {
+            promptId = input.messageID;
+            return { data: true };
+          },
+          abort: async () => {
+            aborts++;
+            return { data: true };
+          },
+          children: async () => ({ data: [] }),
+        },
+      });
+      yield* harness.startTurn();
+      const received = yield* harness.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* Effect.promise(() =>
+        nativeEvents.push({
+          type: "message.updated",
+          properties: {
+            sessionID: "root",
+            info: { id: promptId, role: "user", time: { created: 1 } },
+          },
+        }),
+      );
+      for (let count = 0; count < 3; count++) {
+        yield* Effect.promise(() =>
+          nativeEvents.push({ type: "session.compacted", properties: { sessionID: "root" } }),
+        );
+      }
+      const [terminal] = Array.from(yield* Fiber.join(received));
+      assert.equal(aborts, 1);
+      assert.equal(terminal?.status, "failed");
+      assert.equal(terminal?.failure?.code, "opencode_compaction_loop");
+    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+  );
+
   it.effect("drops context usage carried over from before a completed compaction", () =>
     Effect.gen(function* () {
       const nativeEvents = asyncEventStream();

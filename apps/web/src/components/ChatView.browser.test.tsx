@@ -1932,3 +1932,54 @@ it("deleting a side chat with its Delete button does not add it to Reopen Closed
       .entries.map((entry) => (entry.kind === "panel-tab" ? entry.surface.id : entry.kind)),
   ).toEqual(["diff"]);
 });
+
+it("keeps Caveman per chat and dispatches the chosen style without editing the message", async () => {
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const a = threadWithHistory("caveman-a", 1);
+  const b = threadWithHistory("caveman-b", 1);
+  using _environment = installFakeEnvironment([a, b], { acceptCommands: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1400, 900);
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${a.id}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const toggle = page.getByRole("button", { name: "Caveman: shorter replies in this chat" });
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+  const offBackground = getComputedStyle(toggle.element()).backgroundColor;
+  await userEvent.click(toggle);
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  await router.navigate({ to: `/${ENVIRONMENT_ID}/${b.id}` });
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+  await router.navigate({ to: `/${ENVIRONMENT_ID}/${a.id}` });
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  await userEvent.click(page.getByTestId("composer-editor"));
+  // Some stage themes render the send button over artwork. Compare against its solid-action colors.
+  const swatch = document.createElement("span");
+  swatch.style.backgroundColor = "var(--message-action)";
+  swatch.style.color = "var(--message-action-foreground)";
+  toggle.element().parentElement?.append(swatch);
+  using _swatch = { [Symbol.dispose]: () => swatch.remove() };
+  const active = getComputedStyle(toggle.element());
+  expect(active.backgroundColor).toBe(getComputedStyle(swatch).backgroundColor);
+  expect(active.backgroundColor).not.toBe(offBackground);
+  expect(active.color).toBe(getComputedStyle(swatch).color);
+  await userEvent.keyboard("Explain this{Enter}");
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "message.dispatch",
+        threadId: a.id,
+        text: "Explain this",
+        context: expect.objectContaining({ replyStyle: "concise" }),
+      }),
+    ),
+  );
+  await userEvent.click(toggle);
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+});

@@ -16,10 +16,11 @@ import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
-it("lets OpenCode users show only the local gateway models without searching", async () => {
+it("filters llama.cpp and Strata models independently from hosted models", async () => {
   const instanceId = ProviderInstanceId.make("opencode");
   const models = [
     { slug: "mesh/shared-model", name: "Shared Model", subProvider: "Local models (PC + Mac)" },
+    { slug: "strata/shared-model", name: "Shared Model", subProvider: "Strata (local)" },
     { slug: "opencode/shared-model", name: "Shared Model", subProvider: "OpenCode Zen" },
   ];
   const entries = deriveProviderInstanceEntries([
@@ -50,22 +51,30 @@ it("lets OpenCode users show only the local gateway models without searching", a
     />,
   );
   const picker = screen.getByRole("button", { name: "Shared Model", exact: true });
-  const toggle = page.getByRole("button", { name: "Local only", exact: true });
+  const llamaToggle = page.getByRole("button", { name: "llama.cpp", exact: true });
+  const strataToggle = page.getByRole("button", { name: "Strata", exact: true });
   const hosted = page.getByRole("option", { name: /Shared Model.*OpenCode Zen/ });
-  const local = page.getByRole("option", { name: /Shared Model.*Local models/ });
+  const llamaModel = page.getByRole("option", { name: /Shared Model.*Local models/ });
+  const strataModel = page.getByRole("option", { name: /Shared Model.*Strata/ });
   await picker.click();
   await expect.element(hosted).toBeVisible();
-  await toggle.click();
-  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  await llamaToggle.click();
+  await expect.element(llamaToggle).toHaveAttribute("aria-pressed", "true");
   await expect.element(hosted).not.toBeInTheDocument();
-  await expect.element(local).toBeVisible();
-  await local.click();
-  expect(select).toHaveBeenCalledWith(instanceId, "mesh/shared-model");
+  await expect.element(strataModel).not.toBeInTheDocument();
+  await expect.element(llamaModel).toBeVisible();
+
+  await strataToggle.click();
+  await expect.element(llamaToggle).toHaveAttribute("aria-pressed", "false");
+  await expect.element(strataToggle).toHaveAttribute("aria-pressed", "true");
+  await expect.element(llamaModel).not.toBeInTheDocument();
+  await expect.element(hosted).not.toBeInTheDocument();
+  await strataModel.click();
+  expect(select).toHaveBeenCalledWith(instanceId, "strata/shared-model");
 
   await picker.click();
-  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect.element(hosted).not.toBeInTheDocument();
-  await toggle.click();
+  await expect.element(strataToggle).toHaveAttribute("aria-pressed", "true");
+  await strataToggle.click();
   await expect.element(hosted).toBeVisible();
 });
 

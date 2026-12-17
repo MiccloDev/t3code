@@ -345,6 +345,13 @@ function WindowKeyDownListener({ onKeyDown }: { onKeyDown: (event: KeyboardEvent
   return null;
 }
 
+const LOCAL_MODEL_FILTERS = [
+  { id: "mesh", label: "llama.cpp" },
+  { id: "strata", label: null },
+] as const;
+
+export type LocalModelFilter = (typeof LOCAL_MODEL_FILTERS)[number]["id"];
+
 export const ModelPickerContent = memo(function ModelPickerContent(props: {
   environmentId: EnvironmentId | null;
   /** Keeps the open provider tab's catalog fresh for this directory. */
@@ -365,8 +372,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
   /** The owning popup moves focus here when it opens (its `initialFocus`). */
   searchInputRef: RefObject<HTMLInputElement | null>;
-  localOnly: boolean;
-  onLocalOnlyChange: (enabled: boolean) => void;
+  localModelFilter: LocalModelFilter | null;
+  onLocalModelFilterChange: (filter: LocalModelFilter | null) => void;
   /** Sits beside an effort column: fills the shared row, and stacks above it on narrow screens. */
   docked?: boolean;
   /** Right at the end of the search text moves into the popup's effort column. */
@@ -644,15 +651,21 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   );
   const isLocked = lockedProvider !== null;
   const isSearching = searchQuery.trim().length > 0;
-  // This fork's local gateway is configured as the OpenCode `mesh` provider.
-  const localModels = flatModels.filter(
-    (model) =>
-      model.driverKind === "opencode" &&
-      model.slug.startsWith("mesh/") &&
-      matchesLockedProvider(model),
+  const localModelsBySource = new Map<LocalModelFilter, ModelPickerItem[]>();
+  for (const model of flatModels) {
+    if (model.driverKind !== "opencode" || !matchesLockedProvider(model)) continue;
+    const source = LOCAL_MODEL_FILTERS.find(({ id }) => model.slug.startsWith(`${id}/`))?.id;
+    if (source === undefined) continue;
+    const models = localModelsBySource.get(source);
+    if (models) models.push(model);
+    else localModelsBySource.set(source, [model]);
+  }
+  const localModelFilter =
+    !isLocked || lockedProvider === "opencode" ? props.localModelFilter : null;
+  const localOnly = localModelFilter !== null;
+  const localFilters = LOCAL_MODEL_FILTERS.filter(
+    ({ id }) => localModelsBySource.has(id) || id === localModelFilter,
   );
-  const localOnly = props.localOnly && (!isLocked || lockedProvider === "opencode");
-  const showLocalToggle = localOnly || localModels.length > 0;
   // Fit the tallest tab so switching tabs never resizes the popup and moves the rail under the cursor.
   const tallestTabUnits = (() => {
     const unitsByTab = new Map<ProviderInstanceId | "favorites", number>();
@@ -712,7 +725,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const instanceOrder = instanceEntries.map((entry) => entry.instanceId);
 
   const filteredModels = (() => {
-    let result = localOnly ? localModels : flatModels;
+    let result =
+      localModelFilter === null ? flatModels : (localModelsBySource.get(localModelFilter) ?? []);
 
     if (searchQuery.trim()) {
       const candidates =
@@ -993,7 +1007,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             : isSearching
               ? { height: searchHeight }
               : {
-                  minHeight: `min(calc(var(--spacing) * ${tallestTabUnits + LIST_CHROME_UNITS + (showLocalToggle ? 8 : 0)} + 1px), calc(var(--spacing) * 86.5))`,
+                  minHeight: `min(calc(var(--spacing) * ${tallestTabUnits + LIST_CHROME_UNITS + (localFilters.length > 0 ? 8 : 0)} + 1px), calc(var(--spacing) * 86.5))`,
                 }
         }
         data-model-picker-content="true"
@@ -1159,19 +1173,22 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               onMouseDown={(e) => e.stopPropagation()}
               onTouchStart={(e) => e.stopPropagation()}
             />
-            {showLocalToggle ? (
-              <div className="flex shrink-0 justify-end px-3 pt-1">
-                <Toggle
-                  size="xs"
-                  variant="outline"
-                  pressed={localOnly}
-                  onPressedChange={(pressed) => {
-                    highlightedModelKeyRef.current = null;
-                    props.onLocalOnlyChange(pressed);
-                  }}
-                >
-                  {gt`Local only`}
-                </Toggle>
+            {localFilters.length > 0 ? (
+              <div className="flex shrink-0 justify-end gap-1 px-3 pt-1">
+                {localFilters.map(({ id, label }) => (
+                  <Toggle
+                    key={id}
+                    size="xs"
+                    variant="outline"
+                    pressed={localModelFilter === id}
+                    onPressedChange={(pressed) => {
+                      highlightedModelKeyRef.current = null;
+                      props.onLocalModelFilterChange(pressed ? id : null);
+                    }}
+                  >
+                    {label ?? gt`Strata`}
+                  </Toggle>
+                ))}
               </div>
             ) : null}
 

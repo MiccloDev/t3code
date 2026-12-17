@@ -100,6 +100,7 @@ const queuedRunEdits = makeQueuedRunEditStore<EditingQueuedRun>({
 });
 
 interface QueuedRunEditContent {
+  readonly replyStyle?: OrchestrationMessageContext["replyStyle"];
   readonly modelSelection: ModelSelection;
   readonly prompt: string;
   readonly images: ReadonlyArray<ComposerImageAttachment>;
@@ -180,6 +181,7 @@ async function submitQueuedRunEdit(input: {
           attachmentId: uploads[editing.existingAttachments.length + index]?.id ?? attachment.id,
         })),
       })?.records ?? [];
+    const replyStyle = content.replyStyle ?? editing.context?.replyStyle;
     const result = await input.editQueuedRun({
       environmentId,
       input: {
@@ -192,6 +194,7 @@ async function submitQueuedRunEdit(input: {
           attachments: uploads,
           context: {
             version: 1,
+            ...(replyStyle === undefined ? {} : { replyStyle }),
             records: [
               ...new Map(
                 [...keptRecords, ...newRecords].map(

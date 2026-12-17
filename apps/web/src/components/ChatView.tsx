@@ -493,6 +493,7 @@ type ChatViewProps =
     };
 
 const DismissedFallbackWindowSchema = Schema.NullOr(Schema.String);
+const StoredReplyStyle = Schema.NullOr(Schema.Literals(["normal", "concise"]));
 
 const ignoreComposerFocus = () => {};
 
@@ -577,6 +578,11 @@ export default function ChatView(props: ChatViewProps) {
   const handleNewThread = useNewThreadHandler();
   const routeThreadRef = scopeThreadRef(environmentId, threadId);
   const routeThreadKey = scopedThreadKey(routeThreadRef);
+  const [replyStyle, setReplyStyle] = useLocalStorage(
+    `t3.chat.caveman:${routeThreadKey}`,
+    null,
+    StoredReplyStyle,
+  );
   const currentRouteThreadKeyRef = useRef<string | null>(routeThreadKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed route thread key to a ref that async handlers check before applying results
   useLayoutEffect(() => {
@@ -3298,6 +3304,7 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
   });
   const { onSend, captureDetachedSend } = useComposerSend({
+    replyStyle: replyStyle ?? undefined,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,
@@ -4112,6 +4119,10 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}
+                                cavemanEnabled={replyStyle === "concise"}
+                                onToggleCaveman={() =>
+                                  setReplyStyle(replyStyle === "concise" ? "normal" : "concise")
+                                }
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}
                                 sideChatAvailable={sideChat.available}
                                 sideChatDisabledReason={sideChatDisabledReason}

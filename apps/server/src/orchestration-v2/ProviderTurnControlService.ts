@@ -1,3 +1,4 @@
+import { applyProviderReplyStyle } from "./ProviderReplyStyle.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
   MessageId,
@@ -466,10 +467,13 @@ export const layer: Layer.Layer<
                 messageId: message.id,
                 text: withMessageSenderNote(
                   message,
-                  projectComposerContextForProvider({
-                    text: message.text,
-                    records: message.context?.records ?? [],
-                  }),
+                  applyProviderReplyStyle(
+                    projectComposerContextForProvider({
+                      text: message.text,
+                      records: message.context?.records ?? [],
+                    }),
+                    message.context?.replyStyle,
+                  ),
                 ),
                 attachments: message.attachments,
                 createdBy: message.createdBy,
