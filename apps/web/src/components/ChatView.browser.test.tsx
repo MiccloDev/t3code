@@ -1993,7 +1993,7 @@ async function reviewWindow(multiple: boolean) {
     .spyOn(navigator.mediaDevices, "getDisplayMedia")
     .mockReturnValueOnce(pending.promise)
     .mockResolvedValueOnce(capture);
-  const watch = page.getByRole("button", { name: "Watch a window" });
+  const watch = page.getByRole("button", { name: "MiccloDive", exact: true });
   const stop = page.getByRole("button", { name: "Stop preview" });
   await userEvent.click(watch);
   await userEvent.click(stop);

@@ -14,6 +14,8 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
+const MICCLO_DIVE_NAME = "MiccloDive";
+
 export interface DesktopWatchHandle {
   start: () => void;
   capture: (
@@ -22,13 +24,17 @@ export interface DesktopWatchHandle {
 }
 
 export function DesktopWatchButton({ onStart }: { onStart: () => void }) {
-  const gt = useGT();
-  const label = gt`Watch a window`;
   return (
     <SharedTooltipTrigger
-      label={label}
+      label={MICCLO_DIVE_NAME}
       render={
-        <Button type="button" variant="ghost" size="icon-sm" aria-label={label} onClick={onStart} />
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label={MICCLO_DIVE_NAME}
+          onClick={onStart}
+        />
       }
     >
       <MonitorPlayIcon />
@@ -310,8 +316,11 @@ export function DesktopWatch({
             <T>Starting preview…</T>
           ) : (
             <>
-              <div className="font-medium">
-                {invoke ? <span className="block truncate">{label}</span> : <T>Live preview</T>}
+              <div className="flex items-baseline gap-1.5 font-medium">
+                <span className="shrink-0">{MICCLO_DIVE_NAME}</span>
+                <span className="truncate text-muted-foreground">
+                  {invoke ? label : <T>Live preview</T>}
+                </span>
               </div>
               <div className="text-muted-foreground">
                 {window.desktopBridge?.windowAssistant ? (

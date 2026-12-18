@@ -16,9 +16,9 @@ Available in the desktop app on **macOS**, **Windows**, and **Linux (Wayland)** 
 - **Sound, flash, and animation**: Each can be toggled independently in Settings.
 - **Customize shortcut**: Pick a modifier pair (macOS/Windows) or key chord in Settings (Linux uses key chords only).
 
-## Watch a window
+## MiccloDive
 
-In desktop chat, choose a model that accepts images. Select **Watch a window** beside the paperclip, pick a window and type or dictate as usual. For example, ask “What does this error mean?” or “Show me where to change the font.”
+In desktop chat, choose a model that accepts images. Select **MiccloDive** (the monitor icon beside the paperclip), pick a window and type or dictate as usual. For example, ask “What does this error mean?” or “Show me where to change the font.”
 
 While the preview is on, each normal chat message includes a fresh screenshot of the selected window. The image goes to your selected provider and stays in chat like other attachments. Review the window for private content before sending. No window audio is captured. The browser version lets you add a still image manually with **Attach frame**.
 
