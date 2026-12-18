@@ -4063,3 +4063,22 @@ effectIt.effect("requests one complete window sequence for a calculation", () =>
     );
   }),
 );
+
+effectIt.effect("keeps MiccloDive tasks scoped to a frame and distinguishes updates", () =>
+  Effect.gen(function* () {
+    for (const text of ["MiccloDive, find the meeting in Calendar", "MiccloDive · 1"]) {
+      const harness = makeLocalCommandHarness({
+        text,
+        windowFrame: "af043f315b23",
+        sideChat: { contextRun: "delivered" },
+      });
+      yield* harness.start;
+      const prompt = harness.startTurn.mock.calls[0]?.[0].message.text;
+      expect(prompt).toContain("[t3-af043f315b23]: #next-click-500-500");
+      expect(prompt).toContain(
+        text.endsWith("1") ? "automatic screenshot after action 1" : "approved navigation",
+      );
+      expect(prompt).toContain("separate approval");
+    }
+  }),
+);

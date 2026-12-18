@@ -24095,5 +24095,8 @@
   "651eb97aa4a93dbe": "Nie wysłano polecenia. Upewnij się, że cel jest widoczny, i sprawdź nowy podgląd.",
   "2ba19113ee1b9d8b": "Nie udało się potwierdzić działania. Przed kolejną próbą sprawdź okno.",
   "5a3428e7e2d62454": "Opisz działanie w wiadomości, aby otrzymać prośbę o zatwierdzenie.",
-  "cabade81be502a32": "Zatwierdź wszystkie kroki"
+  "cabade81be502a32": "Zatwierdź wszystkie kroki",
+  "4140b0f7d5f99c44": "Zadanie zatrzymane. Sprawdź okno przed ponowną próbą.",
+  "cba9a3bc3c6ef7d8": "Zadanie trwa. Zrzuty ekranu są udostępniane do jego zakończenia. Naciśnij Esc, aby je zatrzymać.",
+  "b6332ffe786b16e3": "Do zadań MiccloDive użyj jednego modelu obsługującego obrazy na bezczynnym czacie."
 }

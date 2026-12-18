@@ -20,6 +20,11 @@ export function windowIntent(input: string) {
   return "auto";
 }
 
+export function miccloDiveGoal(text: string) {
+  return /^micclodive(?:\s*[:,-]\s*|\s+)([\s\S]+)$/i.exec(text.trim())?.[1]?.trim();
+}
+
+export const WINDOW_TASK_LIMIT_MS = 180000;
 const identifier = Schema.String.check(Schema.isMaxLength(200));
 const coordinate = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1000 }));
 export const WindowStep = Schema.Struct({
@@ -70,6 +75,19 @@ export function validWindowSteps(goal: string, steps: readonly WindowStep[]) {
 
 export const WindowAssistantRequest = Schema.Union([
   Schema.Struct({
+    kind: Schema.Literal("prepareTask"),
+    goal: Schema.String.check(Schema.isMaxLength(2000)),
+    model: identifier,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("advance"),
+    session: identifier,
+    sequence: Schema.Int,
+    step: WindowStep,
+    width: Schema.Int,
+    height: Schema.Int,
+  }),
+  Schema.Struct({
     kind: Schema.Literal("connect"),
     label: Schema.String.check(Schema.isMaxLength(2048)),
   }),
@@ -98,6 +116,7 @@ export const WindowAssistantResponse = Schema.Union([
     kind: Schema.Literal("ready"),
     session: Schema.String,
     control: Schema.Boolean,
+    task: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("step"),

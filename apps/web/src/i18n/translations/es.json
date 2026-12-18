@@ -22478,5 +22478,8 @@
   "651eb97aa4a93dbe": "No se envió ninguna entrada. Mantén el objetivo visible y revisa la nueva vista previa.",
   "2ba19113ee1b9d8b": "No se pudo confirmar la acción. Revisa la ventana antes de volver a intentarlo.",
   "5a3428e7e2d62454": "Describe la acción en tu mensaje para recibir una solicitud de aprobación.",
-  "cabade81be502a32": "Aprobar todos los pasos"
+  "cabade81be502a32": "Aprobar todos los pasos",
+  "4140b0f7d5f99c44": "Tarea detenida. Revisa la ventana antes de volver a intentarlo.",
+  "cba9a3bc3c6ef7d8": "Tarea en curso. Se comparten capturas hasta que termine. Pulsa Esc para detenerla.",
+  "b6332ffe786b16e3": "Usa un solo modelo con entrada de imágenes en un chat inactivo para las tareas de MiccloDive."
 }

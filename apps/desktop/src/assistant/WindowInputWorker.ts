@@ -7,7 +7,7 @@ import type { WindowStep } from "@t3tools/contracts";
 export type TargetStep = { step: WindowStep; width: number; height: number };
 export type TargetPlan = { steps: readonly WindowStep[]; width: number; height: number };
 export type InputRequest =
-  | { kind: "bind"; id: string }
+  | { kind: "bind"; id: string; task: boolean }
   | { kind: "mark"; target: TargetStep }
   | { kind: "run"; target: TargetPlan }
   | { kind: "clear" };
@@ -37,13 +37,14 @@ async function start() {
   let pid = 0;
   let lastEscape = 0;
   let held = false;
+  let task = false;
   let revision = 0;
   setInterval(() => {
     const down = api.isKeyDown(27);
     if (down && !held) {
       const now = Date.now();
       revision++;
-      if (now - lastEscape < 850) {
+      if (task || now - lastEscape < 850) {
         reply({ kind: "interrupt" });
       }
       lastEscape = now;
@@ -159,6 +160,7 @@ async function start() {
     switch (request.kind) {
       case "bind": {
         if (hwnd !== 0n) return;
+        task = request.task;
         hwnd = BigInt(request.id);
         pid = api.getWindowThreadAndProcessId(hwnd).processId;
         reply(valid() ? { kind: "ready", pid } : { kind: "failed" });

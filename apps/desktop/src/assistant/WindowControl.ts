@@ -12,7 +12,7 @@ const markerSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96
 <path d="M85 11L64 32M64 19V32H77" stroke="white" stroke-width="8"/>
 <path d="M85 11L64 32M64 19V32H77" stroke="#0966ff" stroke-width="4"/></g></svg>`;
 
-export function bindControl(id: string, interrupt: () => void) {
+export function bindControl(id: string, interrupt: () => void, task = false) {
   const child = NodeChildProcess.fork(
     NodePath.join(__dirname, "assistant", "WindowInputWorker.cjs"),
     [],
@@ -108,7 +108,7 @@ export function bindControl(id: string, interrupt: () => void) {
       finish?.(message.kind === "complete" ? "ok" : message.kind);
   });
   return {
-    ready: invoke({ kind: "bind", id }).then((result) => result === "ok"),
+    ready: invoke({ kind: "bind", id, task }).then((result) => result === "ok"),
     clear,
     close,
     mark(target: TargetStep) {

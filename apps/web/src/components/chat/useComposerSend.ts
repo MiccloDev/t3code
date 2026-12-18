@@ -24,6 +24,7 @@ import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import {
   AuthOrchestrationOperateScope,
+  miccloDiveGoal,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   type ChatReplyStyle,
   type ComposerContextRecord,
@@ -1148,15 +1149,93 @@ export function useComposerSend(input: ComposerSendInput) {
         return;
       }
     }
-    const windowFrame =
+    const eligibleWindowSend =
       !directAnnotation &&
       !detachedOverride &&
       !multipleModelSelections &&
       submissionIntent === "foreground" &&
       !trimmed.startsWith("/") &&
-      isCurrentRouteThread()
+      isCurrentRouteThread();
+    const taskGoal =
+      eligibleWindowSend && window.desktopBridge?.windowAssistant && composerHoldsOnlyText
+        ? miccloDiveGoal(trimmed)
+        : undefined;
+    const taskHandle = sendCtx.windowTask;
+    const startTask = async (goal: string) => {
+      if (
+        !taskHandle ||
+        phase === "running" ||
+        pendingApprovalsRef.current.length ||
+        goal.length > 2000
+      ) {
+        setThreadError(
+          threadIdForSend,
+          m(msg("Use a single image model in an idle chat for MiccloDive tasks.")),
+        );
+        return;
+      }
+      sendInFlightRef.current = true;
+      try {
+        const frame = await taskHandle.beginTask(goal, async (next, sequence, signal) => {
+          const current = () =>
+            !signal.aborted &&
+            isCurrentRouteThread() &&
+            !pendingApprovalsRef.current.length &&
+            readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) &&
+            composerRef.current?.getSendContext().selectedModelSelection.instanceId ===
+              ctxSelectedModelSelection.instanceId &&
+            composerRef.current?.getSendContext().selectedModelSelection.model ===
+              ctxSelectedModelSelection.model;
+          if (!current()) return false;
+          const attachments = [next.attachment];
+          const usesAttachmentUploads =
+            readEnvironmentPresentation(environmentId)?.serverConfig != null;
+          if (usesAttachmentUploads) startDraftAttachmentUploads(attachments);
+          try {
+            const uploaded = await prepareTurnAttachments({
+              environmentId,
+              attachments,
+              usesAttachmentUploads,
+              draftTarget: composerDraftTarget,
+            });
+            if (!current()) return false;
+            const result = await startThreadTurn({
+              environmentId,
+              input: {
+                threadId: threadIdForSend,
+                message: {
+                  messageId: newMessageId(),
+                  role: "user",
+                  text: "MiccloDive · " + sequence,
+                  attachments: uploaded,
+                  context: { version: 1, records: [], windowFrame: next.token },
+                },
+                modelSelection: ctxSelectedModelSelection,
+                runtimeMode,
+                interactionMode: DEFAULT_INTERACTION_MODE,
+                createdAt: new Date().toISOString(),
+              },
+            });
+            return result._tag === "Success";
+          } finally {
+            if (usesAttachmentUploads) releaseDraftAttachments(attachments);
+          }
+        });
+        if (!isCurrentRouteThread() || promptRef.current !== promptAtSend) {
+          taskHandle.cancelTask();
+          return;
+        }
+        return frame;
+      } finally {
+        sendInFlightRef.current = false;
+      }
+    };
+    const windowFrame = taskGoal
+      ? await startTask(taskGoal)
+      : eligibleWindowSend
         ? sendCtx.captureWindow?.(trimmed)
         : undefined;
+    if (taskGoal && !windowFrame) return;
     if (
       windowFrame === null ||
       (windowFrame && draftAttachments.length >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS)
@@ -1192,8 +1271,8 @@ export function useComposerSend(input: ComposerSendInput) {
           })),
         }),
       );
-      return context && windowFrame?.token
-        ? { ...context, windowFrame: windowFrame.token }
+      return windowFrame?.token
+        ? { ...(context ?? { version: 1 as const, records: [] }), windowFrame: windowFrame.token }
         : context;
     };
     const outgoingMessageContext = buildOutgoingMessageContext(
@@ -1965,6 +2044,7 @@ export function useComposerSend(input: ComposerSendInput) {
     sendInFlightRef.current = false;
     setSetupQueueSendThreadKey((current) => (current === activeThreadKey ? null : current));
     if (!turnStartSucceeded) {
+      if (taskGoal) taskHandle?.cancelTask();
       setDockedDraftHeroThreadKey((currentThreadKey) =>
         currentThreadKey === activeThreadKey ? null : currentThreadKey,
       );

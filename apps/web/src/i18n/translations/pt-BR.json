@@ -22494,5 +22494,8 @@
   "651eb97aa4a93dbe": "Nenhum comando enviado. Mantenha o alvo visível e confira a nova prévia.",
   "2ba19113ee1b9d8b": "Não foi possível confirmar a ação. Verifique a janela antes de tentar novamente.",
   "5a3428e7e2d62454": "Descreva a ação na mensagem para receber uma solicitação de aprovação.",
-  "cabade81be502a32": "Aprovar todas as etapas"
+  "cabade81be502a32": "Aprovar todas as etapas",
+  "4140b0f7d5f99c44": "Tarefa interrompida. Verifique a janela antes de tentar de novo.",
+  "cba9a3bc3c6ef7d8": "Tarefa em andamento. As capturas são compartilhadas até o fim. Pressione Esc para parar.",
+  "b6332ffe786b16e3": "Para tarefas do MiccloDive, use um único modelo que aceite imagens em um chat ocioso."
 }

@@ -22545,5 +22545,8 @@
   "651eb97aa4a93dbe": "Keine Eingabe gesendet. Halte das Ziel sichtbar und prüfe die neue Vorschau.",
   "2ba19113ee1b9d8b": "Die Aktion konnte nicht bestätigt werden. Prüfe das Fenster vor einem erneuten Versuch.",
   "5a3428e7e2d62454": "Beschreibe die Aktion in deiner Nachricht, um sie freigeben zu können.",
-  "cabade81be502a32": "Alle Schritte genehmigen"
+  "cabade81be502a32": "Alle Schritte genehmigen",
+  "4140b0f7d5f99c44": "Aufgabe angehalten. Prüfe das Fenster, bevor du es erneut versuchst.",
+  "cba9a3bc3c6ef7d8": "Aufgabe läuft. Bis zum Ende werden Bildschirmaufnahmen geteilt. Esc zum Stoppen drücken.",
+  "b6332ffe786b16e3": "Verwende für MiccloDive-Aufgaben in einem inaktiven Chat ein einzelnes Modell mit Bildeingabe."
 }

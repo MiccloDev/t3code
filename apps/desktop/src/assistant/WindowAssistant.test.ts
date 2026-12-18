@@ -137,6 +137,71 @@ describe("window assistant", () => {
     expect((await handleAssistant(owner, approve)).kind).toBe("stale");
     expect(control.run).toHaveBeenCalledExactlyOnceWith({ steps, width: 640, height: 360 });
   });
+  it("limits automatic steps to the approved window and invalidates replay or pause", async () => {
+    const request = { kind: "advance", step: click, width: 640, height: 360, sequence: 0 } as const;
+    let session = await start();
+    expect((await handleAssistant(owner, { ...request, session })).kind).toBe("invalid");
+    const approve = async () => {
+      selectWindow(owner, source, "win32", {
+        kind: "prepareTask",
+        goal: "Find the report",
+        model: "test",
+      });
+      const info = await handleAssistant(owner, connect);
+      if (info.kind !== "ready" || !info.task) throw Error("No approval");
+      return info.session;
+    };
+    session = await approve();
+    expect((await handleAssistant(owner, { ...request, session })).kind).toBe("ok");
+    expect((await handleAssistant(owner, { ...request, session })).kind).toBe("invalid");
+    session = await approve();
+    await handleAssistant(owner, { kind: "pause", session });
+    expect((await handleAssistant(owner, { ...request, session })).kind).toBe("invalid");
+    session = await approve();
+    expect(
+      (
+        await handleAssistant(owner, {
+          ...request,
+          session,
+          step: { ...click, action: "type", text: "unrequested" },
+        })
+      ).kind,
+    ).toBe("invalid");
+    expect(control.run).toHaveBeenCalledOnce();
+  });
+  it("ends task approval after 16 actions or three minutes", async () => {
+    using _clock = { [Symbol.dispose]: () => vi.useRealTimers() };
+    vi.useFakeTimers();
+    Object.assign(owner, { isDestroyed: () => false });
+    const send = vi.fn();
+    Object.assign(owner.webContents, { send });
+    const approve = async () => {
+      selectWindow(owner, source, "win32", {
+        kind: "prepareTask",
+        goal: "Open the next page",
+        model: "test",
+      });
+      const info = await handleAssistant(owner, connect);
+      if (info.kind !== "ready" || !info.task) throw Error("No approval");
+      return (sequence: number) =>
+        handleAssistant(owner, {
+          session: info.session,
+          kind: "advance",
+          step: click,
+          width: 640,
+          height: 360,
+          sequence,
+        });
+    };
+    const advance = await approve();
+    for (let i = 0; i < 16; i++) expect((await advance(i)).kind).toBe("ok");
+    expect((await advance(16)).kind).toBe("invalid");
+    const expired = await approve();
+    vi.advanceTimersByTime(180000);
+    expect(send).toHaveBeenCalledOnce();
+    expect((await expired(0)).kind).toBe("unavailable");
+    expect(control.run).toHaveBeenCalledTimes(16);
+  });
   it("only permits typing exact quoted text", async () => {
     const session = await start();
     const request = {

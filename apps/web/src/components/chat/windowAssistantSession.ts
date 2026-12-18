@@ -99,3 +99,17 @@ function parseStep(command: string, goal: string): WindowStep | null {
       return null;
   }
 }
+
+export function readTaskReply(reply: string, frame: Pick<SharedFrame, "token" | "goal">) {
+  const prefix = "[t3-" + frame.token + "]:";
+  const line = reply.trimEnd().split("\n").at(-1);
+  if (!line?.startsWith(prefix)) return;
+  const body = line.slice(prefix.length).trim();
+  if (body === "#done" || body === "#stop") return { kind: "done" } as const;
+  const auto = body.startsWith("#next-");
+  const steps = readWindowSteps(auto ? prefix + " #" + body.slice(6) : line, frame);
+  if (!steps?.length) return { kind: "invalid" } as const;
+  if (!auto || steps[0]!.action === "point") return { kind: "review", steps } as const;
+  if (steps.length !== 1) return { kind: "invalid" } as const;
+  return { kind: "advance", step: steps[0]! } as const;
+}

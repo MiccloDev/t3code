@@ -1,3 +1,4 @@
+import { MAX_WINDOW_STEPS, WINDOW_TASK_LIMIT_MS } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import type { ScopedThreadRef, WindowPoint, WindowStep } from "@t3tools/contracts";
 import { useTimelineVisibleTurnItems } from "~/state/entities";
@@ -5,6 +6,7 @@ import {
   captureWindow,
   matchesWindow,
   readWindowSteps,
+  readTaskReply,
   type SharedFrame,
 } from "./windowAssistantSession";
 import { WindowStepReview } from "./WindowAssistantPanel";
@@ -16,7 +18,10 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const MICCLO_DIVE_NAME = "MiccloDive";
 
+type TaskSend = (frame: SharedFrame, sequence: number, signal: AbortSignal) => Promise<boolean>;
 export interface DesktopWatchHandle {
+  beginTask: (goal: string, send: TaskSend) => Promise<SharedFrame | undefined>;
+  cancelTask: () => void;
   start: () => void;
   capture: (
     goal: string,
@@ -58,14 +63,17 @@ export function DesktopWatch({
   ref,
   threadRef,
   model,
+  provider,
   onAttach,
 }: {
   threadRef: ScopedThreadRef;
   model: string;
+  provider: string;
   ref: Ref<DesktopWatchHandle>;
   onAttach: (files: File[]) => void;
 }) {
   const gt = useGT();
+  const identity = JSON.stringify([provider, model]);
   const video = useRef<HTMLVideoElement>(null);
   const session = useRef<AbortController | null>(null);
   const [label, setLabel] = useState("");
@@ -85,9 +93,14 @@ export function DesktopWatch({
     "stale" | "running" | "ok" | "manual" | "blocked" | "failed" | "instruction"
   >();
   const native = useRef<{ session: string; control: boolean } | null>(null);
+  const task = useRef<{ goal: string; send: TaskSend; sequence: number; model: string } | null>(
+    null,
+  );
+  const [runningTask, setRunningTask] = useState(false);
   const pending = useRef<SharedFrame | null>(null);
   const expiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const release = useStableCallback(() => {
+    task.current = null;
     session.current?.abort();
     session.current = null;
     clearTimeout(expiry.current);
@@ -107,6 +120,7 @@ export function DesktopWatch({
   });
   const stop = useStableCallback(() => {
     release();
+    setRunningTask(false);
     setReview(undefined);
     setStatus(undefined);
     setPhase("idle");
@@ -157,15 +171,79 @@ export function DesktopWatch({
     },
   );
 
+  const fail = useStableCallback(() => {
+    const interrupted = !!task.current;
+    stop();
+    if (interrupted) setStatus("failed");
+    setPhase("error");
+  });
+
+  const advanceTask = useStableCallback(async (frame: SharedFrame, step: WindowStep) => {
+    const run = task.current;
+    const signal = session.current?.signal;
+    const connection = native.current;
+    if (!run || !connection || !signal || !invoke) return;
+    try {
+      if (
+        run.model !== identity ||
+        run.sequence >= MAX_WINDOW_STEPS ||
+        !video.current ||
+        !matchesWindow(video.current, frame)
+      )
+        return fail();
+      const result = await invoke({
+        kind: "advance",
+        session: connection.session,
+        sequence: run.sequence,
+        step,
+        width: frame.width,
+        height: frame.height,
+      });
+      if (signal.aborted || task.current !== run) return;
+      if (result.kind !== "ok") return fail();
+      run.sequence++;
+      // Let the next paint reach the 4 fps capture before sending the result.
+      await new Promise<void>((resolve) => setTimeout(resolve, 650));
+      if (signal.aborted || task.current !== run) return;
+      const next = video.current && captureWindow(video.current, run.goal);
+      if (!next) return fail();
+      pending.current = next;
+      if (!(await run.send(next, run.sequence, signal)) && !signal.aborted) fail();
+    } catch {
+      if (!signal.aborted) fail();
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Model consent is scoped to the active capture.
+  useLayoutEffect(() => {
+    if (task.current && task.current.model !== identity) stop();
+  }, [identity, stop]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Only a completed chat reply for this particular capture can request a native marker or approval.
   useLayoutEffect(() => {
     const frame = pending.current;
     if (!frame || !reply) return;
+    if (task.current) {
+      const result = readTaskReply(reply, frame);
+      if (!result) return;
+      pending.current = null;
+      if (result.kind === "done") return stop();
+      if (result.kind === "invalid") return fail();
+      if (result.kind === "advance") {
+        void advanceTask(frame, result.step);
+        return;
+      }
+      task.current = null;
+      clearTimeout(expiry.current);
+      setRunningTask(false);
+      propose(frame, result.steps);
+      return;
+    }
     const steps = readWindowSteps(reply, frame);
     if (!steps) return;
     pending.current = null;
     propose(frame, steps);
-  }, [reply, propose]);
+  }, [reply, propose, advanceTask, stop, fail]);
 
   function refreshReview(previous: SharedFrame, steps: readonly WindowStep[]) {
     if (!video.current) return dismiss(true);
@@ -205,18 +283,18 @@ export function DesktopWatch({
     setStatus(result?.kind === "ok" ? "ok" : result?.kind === "stale" ? "stale" : "failed");
   }
 
-  function fail() {
-    stop();
-    setPhase("error");
-  }
-
-  async function start() {
+  async function start(goal?: string) {
     if (session.current) return;
     const controller = new AbortController();
     session.current = controller;
     const { signal } = controller;
     setPhase("starting");
     try {
+      if (goal) {
+        const prepared = await invoke?.({ kind: "prepareTask", goal, model });
+        if (signal.aborted) return;
+        if (prepared?.kind !== "ok") return fail();
+      }
       const stream = await navigator.mediaDevices.getDisplayMedia({
         audio: false,
         video: { frameRate: { ideal: 4, max: 5 } },
@@ -248,7 +326,9 @@ export function DesktopWatch({
             return;
           }
           native.current = result;
+          if (goal && !result.task) return fail();
         }
+        if (goal && !native.current?.control) return fail();
         if (!native.current?.control) setStatus("manual");
       }
       if (!signal.aborted) setPhase("live");
@@ -260,8 +340,35 @@ export function DesktopWatch({
   }
 
   useImperativeHandle(ref, () => ({
-    start,
+    start: () => void start(),
+    cancelTask: () => {
+      if (task.current) stop();
+    },
+    async beginTask(goal, send) {
+      if (session.current) stop();
+      await start(goal);
+      if (!session.current || !native.current?.control || !video.current) return;
+      try {
+        const frame = captureWindow(video.current, goal);
+        if (!frame) {
+          fail();
+          return;
+        }
+        task.current = { goal, send, sequence: 0, model: identity };
+        pending.current = frame;
+        setRunningTask(true);
+        expiry.current = setTimeout(stop, WINDOW_TASK_LIMIT_MS);
+        return frame;
+      } catch {
+        fail();
+        return;
+      }
+    },
     capture(goal) {
+      if (task.current) {
+        stop();
+        return undefined;
+      }
       if (!invoke || phase === "idle" || phase === "error" || !session.current) return undefined;
       if (phase !== "live" || !video.current || status === "running") return null;
       let frame: SharedFrame | null;
@@ -311,7 +418,13 @@ export function DesktopWatch({
         )}
         <div className="min-w-0 flex-1 text-xs" role="status">
           {phase === "error" ? (
-            <T>Could not preview this window. Check screen recording permissions and try again.</T>
+            status === "failed" ? (
+              <T>Task stopped. Check the window before trying again.</T>
+            ) : (
+              <T>
+                Could not preview this window. Check screen recording permissions and try again.
+              </T>
+            )
           ) : phase === "starting" ? (
             <T>Starting preview…</T>
           ) : (
@@ -323,7 +436,9 @@ export function DesktopWatch({
                 </span>
               </div>
               <div className="text-muted-foreground">
-                {window.desktopBridge?.windowAssistant ? (
+                {runningTask ? (
+                  <T>Task running. Screenshots are shared until it stops. Press Esc to stop.</T>
+                ) : window.desktopBridge?.windowAssistant ? (
                   <span className="block truncate">{gt`Each message shares a frame with ${{ model }}.`}</span>
                 ) : (
                   <T>Only frames you attach are shared.</T>
@@ -354,7 +469,7 @@ export function DesktopWatch({
           <XIcon />
         </Button>
       </div>
-      {status && (
+      {status && phase !== "error" && (
         <div className="mt-1 text-xs text-muted-foreground" role="status">
           {status === "stale"
             ? gt`Window changed or approval expired. Start again.`

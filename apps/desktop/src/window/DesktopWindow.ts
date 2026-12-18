@@ -19,7 +19,13 @@ import {
 } from "@t3tools/contracts";
 
 import * as DesktopAssets from "../app/DesktopAssets.ts";
-import { selectWindow } from "../assistant/WindowAssistant.ts";
+import {
+  installedAppMenu,
+  launchStartApp,
+  matchTaskApp,
+  startApps,
+} from "../assistant/WindowTaskApps.ts";
+import { selectWindow, takeTaskRequest } from "../assistant/WindowAssistant.ts";
 import * as DesktopClerk from "../app/DesktopClerk.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopPrimaryPaste from "../app/DesktopPrimaryPaste.ts";
@@ -631,32 +637,92 @@ export const make = Effect.gen(function* () {
     flushMainWindowBounds = flushBoundsPersist;
 
     yield* previewManager.setMainWindow(window, async () => {
-      const sources = await Electron.desktopCapturer.getSources({
-        types: ["window"],
-        thumbnailSize: { width: 0, height: 0 },
-      });
+      const task = takeTaskRequest(window);
+      const list = () =>
+        Electron.desktopCapturer.getSources({
+          types: ["window"],
+          thumbnailSize: { width: 0, height: 0 },
+        });
+      const [sources, apps] = await Promise.all([list(), task ? startApps() : Promise.resolve([])]);
       if (window.isDestroyed()) return;
       const self = window.getMediaSourceId();
       const candidates = sources.filter(
         (source) => source.id.startsWith("window:") && source.id !== self && source.name.trim(),
       );
-      const selected = await runPromise(
-        electronMenu.showContextMenu({
-          window,
-          position: Option.none(),
-          source: Option.none(),
-          items: [
+      const clean = (name: string) => name.replace(/[\r\n\t]/g, " ").slice(0, 110);
+      const taskHeader = task
+        ? [
+            { id: "task", label: "MiccloDive · " + clean(task.goal), disabled: true },
+            {
+              id: "notice",
+              label: m(msg("Choose an app to approve control and repeated screenshots.")),
+              disabled: true,
+            },
+            {
+              id: "scope",
+              label:
+                clean(task.model) +
+                " · " +
+                m(msg("Up to 16 actions in 3 minutes. Esc stops the task.")),
+              disabled: true,
+            },
+          ]
+        : [
             { id: "title", label: m(msg("Choose a window to preview")), disabled: true },
-            ...candidates.map(({ id, name }) => ({
-              id,
-              label: name.replace(/[\r\n\t]/g, " ").slice(0, 100),
-            })),
-            { id: "cancel", label: m(msg("Cancel")), separatorBefore: true },
-          ],
-        }),
-      );
-      const source = candidates.find(({ id }) => id === Option.getOrUndefined(selected));
-      if (source && !window.isDestroyed()) selectWindow(window, source, environment.platform);
+            ...(environment.platform === "win32"
+              ? [
+                  {
+                    id: "hint",
+                    label: m(msg("For tasks, start your message with “MiccloDive,”")),
+                    disabled: true,
+                  },
+                ]
+              : []),
+          ];
+      if (task) {
+        candidates.sort(
+          (a, b) => matchTaskApp(b.name, task.goal) - matchTaskApp(a.name, task.goal),
+        );
+        apps.sort((a, b) => matchTaskApp(b.name, task.goal) - matchTaskApp(a.name, task.goal));
+      }
+      const choose = async (targets: typeof sources, launch: boolean) =>
+        Option.getOrUndefined(
+          await runPromise(
+            electronMenu.showContextMenu({
+              window,
+              position: Option.none(),
+              source: Option.none(),
+              items: [
+                ...taskHeader,
+                ...targets.map(({ id, name }) => ({ id, label: clean(name) })),
+                ...(launch && apps.length
+                  ? [
+                      {
+                        id: "launch",
+                        label: m(msg("Open an installed app")),
+                        separatorBefore: true,
+                        children: installedAppMenu(apps, task?.goal ?? ""),
+                      },
+                    ]
+                  : []),
+                { id: "cancel", label: m(msg("Cancel")), separatorBefore: true },
+              ],
+            }),
+          ),
+        );
+      const selected = await choose(candidates, !!task);
+      let source = candidates.find(({ id }) => id === selected);
+      const app = selected?.startsWith("app-") ? apps[Number(selected.slice(4))] : undefined;
+      if (app && task && !window.isDestroyed()) {
+        source = await launchStartApp(app, sources, list, () => !window.isDestroyed());
+        if (!source && !window.isDestroyed()) {
+          const options = (await list()).filter((w) => w.id !== self && w.name.trim());
+          if (window.isDestroyed()) return;
+          const choice = await choose(options, false);
+          source = options.find((w) => w.id === choice);
+        }
+      }
+      if (source && !window.isDestroyed()) selectWindow(window, source, environment.platform, task);
       return source;
     });
     if (yield* Ref.get(desktopState.quitting)) {

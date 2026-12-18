@@ -28,6 +28,20 @@ Review the numbered steps before choosing **Approve all steps**. For example, on
 
 Select **Stop preview** or switch chats to stop sharing. On Windows with control available you can also press **Esc** twice quickly. Stopping leaves earlier screenshots in the conversation.
 
+### Run a task on Windows
+
+In an idle desktop chat with one image-capable model selected, type or dictate a request starting with **MiccloDive,**. You can skip the monitor button.
+
+- `MiccloDive, find the next appointment in Calendar and summarize it.`
+- `MiccloDive, search for "Project notes" and open the matching document.`
+- `MiccloDive, show me where to change the zoom level.`
+
+Choose a window to approve the task, or choose **Open an installed app** and select the app. If several windows could match, pick the one you want. Keep it visible. Approval covers one window, up to 16 actions or three minutes. Press **Esc** once or select **Stop preview** to stop a running task.
+
+MiccloDive can point, click, double-click, scroll, press Tab, Enter or Escape, and type the first double-quoted phrase in your request (up to 160 characters). It sends a screenshot to your selected model at the start and after each automatic action. Those screenshots stay in chat.
+
+Supervise the task. The model is instructed to pause for confirmation before consequential actions such as sending a message or deleting a file. It can misidentify a control. Use the monitor button and review each proposal if you need to check actions before they run. Never put passwords or secrets in a task.
+
 ## Linux Wayland desktops
 
 - **GNOME**: Installs the per-user **T3 Code SnapShots** extension (sign out and back in once to enable it; revoke via GNOME Extensions).

@@ -389,6 +389,7 @@ export interface ChatComposerHandle {
   }) => void;
   addTerminalContext: (selection: TerminalContextSelection) => void;
   getSendContext: () => {
+    windowTask?: DesktopWatchHandle | null;
     captureWindow?: DesktopWatchHandle["capture"] | undefined;
     answeringPendingUserInput: boolean;
     prompt: string;
@@ -3748,6 +3749,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         });
       },
       getSendContext: () => ({
+        windowTask: desktopWatchRef.current,
         captureWindow: desktopWatchRef.current?.capture,
         answeringPendingUserInput: activePendingProgress !== null,
         shownPendingApprovalIds: pendingApprovals
@@ -4192,6 +4194,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 <DesktopWatch
                   key={JSON.stringify([environmentId, activeThreadId ?? draftId])}
                   ref={desktopWatchRef}
+                  provider={selectedModelSelection.instanceId}
                   threadRef={routeThreadRef}
                   model={selectedModel}
                   onAttach={addComposerAttachmentsAndFocus}

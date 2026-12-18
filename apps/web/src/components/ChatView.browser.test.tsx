@@ -1942,7 +1942,10 @@ it("shares a window and reviews four calculator clicks with one approval", async
   await reviewWindow(true);
 });
 
-async function reviewWindow(multiple: boolean) {
+it("shares a window for an approved MiccloDive task, continues with a fresh frame and stops on completion", async () => {
+  await reviewWindow(false, true);
+});
+async function reviewWindow(multiple: boolean, task = false) {
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.head.append(style);
@@ -1977,7 +1980,14 @@ async function reviewWindow(multiple: boolean) {
   let proposals = 0;
   const assistant = vi.fn(
     async (request: WindowAssistantRequest): Promise<WindowAssistantResponse> => {
-      if (request.kind === "connect") return { kind: "ready", session: "fixture", control: true };
+      if (request.kind === "connect")
+        return { kind: "ready", session: "fixture", control: true, task };
+      if (request.kind === "advance") {
+        ctx.fillStyle = "#fefefe";
+        ctx.fillRect(0, 0, 640, 360);
+        ctx.fillStyle = "#27607e";
+        ctx.fillText("Details", 275, 190);
+      }
       if (request.kind === "propose")
         return {
           kind: "step",
@@ -2008,7 +2018,7 @@ async function reviewWindow(multiple: boolean) {
   });
   await act(() => router.navigate({ to: `/${ENVIRONMENT_ID}/${b.id}` }));
   await act(() => router.navigate({ to: `/${ENVIRONMENT_ID}/${a.id}` }));
-  await userEvent.click(watch);
+  if (!task) await userEvent.click(watch);
   ctx.fillStyle = "#27607e";
   ctx.fillRect(0, 0, 640, 360);
   ctx.fillStyle = "white";
@@ -2025,11 +2035,15 @@ async function reviewWindow(multiple: boolean) {
       ctx.fillText(label, 150 + 160 * i, 190);
     }
   }
-  await expect.element(page.getByText(/Each message shares a frame/)).toBeVisible();
+  if (!task) await expect.element(page.getByText(/Each message shares a frame/)).toBeVisible();
   expect(picker).toHaveBeenLastCalledWith(expect.objectContaining({ audio: false }));
   expect(dispatchedCommands().some((c) => c.type === "message.dispatch")).toBe(false);
   await userEvent.click(page.getByTestId("composer-editor"));
-  const goal = multiple ? "Do 2+2." : "Save my changes";
+  const goal = task
+    ? "MiccloDive, find the details in this app"
+    : multiple
+      ? "Do 2+2."
+      : "Save my changes";
   await userEvent.keyboard(goal + "{Enter}");
   const sent = () => dispatchedCommands().find((c) => c.type === "message.dispatch");
   await vi.waitFor(() => expect(Boolean(sent())).toBe(true), { timeout: 3500 });
@@ -2038,6 +2052,50 @@ async function reviewWindow(multiple: boolean) {
   expect(sent()?.modelSelection?.instanceId).toBe(a.modelSelection?.instanceId);
   expect(sent()?.context?.windowFrame).toBeTruthy();
   const token = sent()?.context?.windowFrame;
+  if (task) {
+    expect(assistant).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "prepareTask", goal: "find the details in this app" }),
+    );
+    await expect.element(page.getByText(/Task running/)).toBeVisible();
+    const answer = async (id: string, n: number, command: string) => {
+      const update = assistantItem(
+        a.id,
+        RunId.make("watch-a-run-0"),
+        "task-answer-" + n,
+        n,
+        "Checking the details.\n\n[t3-" + id + "]: #" + command,
+      );
+      await act(() => emitThreadEvent(a.id, { type: "turn-item.updated", payload: update }));
+    };
+    await answer(token!, 2, "next-click-500-500");
+    const sends = () => dispatchedCommands().filter((c) => c.type === "message.dispatch");
+    await vi.waitFor(() => expect(sends()).toHaveLength(2), { timeout: 3500 });
+    const next = sends()[1]!;
+    expect(next.modelSelection).toEqual(sent()?.modelSelection);
+    expect(next.attachments?.[0]?.type).toBe("image");
+    expect(next.context?.windowFrame).not.toBe(token);
+    expect(next.context?.windowFrame).toBeTruthy();
+    const images = vi
+      .mocked(XMLHttpRequest.prototype.send)
+      .mock.calls.map(([body]) => body)
+      .filter((body): body is File => body instanceof File && body.name.startsWith("window-"));
+    expect(images).toHaveLength(2);
+    const backgroundRed = async (file: File) => {
+      const image = await createImageBitmap(file, 10, 10, 1, 1);
+      const pixel = document.createElement("canvas").getContext("2d")!;
+      pixel.drawImage(image, 0, 0);
+      image.close();
+      return pixel.getImageData(0, 0, 1, 1).data[0]!;
+    };
+    expect(await backgroundRed(images[0]!)).toBeLessThan(60);
+    expect(await backgroundRed(images[1]!)).toBeGreaterThan(230);
+    await answer(token!, 3, "next-click-800-800");
+    await answer(next.context!.windowFrame!, 4, "done");
+    await expect.element(stop).not.toBeInTheDocument();
+    expect(assistant.mock.calls.filter(([r]) => r.kind === "advance")).toHaveLength(1);
+    expect(assistant).toHaveBeenLastCalledWith({ kind: "disconnect", session: "fixture" });
+    return;
+  }
   const respond = async (id: string, n: number) => {
     const update = assistantItem(
       a.id,

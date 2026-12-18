@@ -1,3 +1,4 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   DesktopPendingSnapShot,
   WindowAssistantRequest,
@@ -85,6 +86,8 @@ export const windowAssistant = DesktopIpc.makeIpcMethod({
     const owner = yield* ensureTrustedSnapShotSender(event);
     if (!event?.senderFrame || event.senderFrame !== owner.webContents.mainFrame)
       return yield* new SnapShotIpcUnauthorizedSenderError();
+    if (request.kind === "prepareTask" && (yield* HostProcess.Platform) !== "win32")
+      return { kind: "unavailable" } as const;
     return yield* Effect.promise(() => handleAssistant(owner, request));
   }),
 });

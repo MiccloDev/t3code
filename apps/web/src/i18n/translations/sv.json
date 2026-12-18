@@ -22317,5 +22317,8 @@
   "651eb97aa4a93dbe": "Ingen inmatning skickades. Håll målet synligt och granska den nya förhandsvisningen.",
   "2ba19113ee1b9d8b": "Det gick inte att bekräfta åtgärden. Kontrollera fönstret innan du försöker igen.",
   "5a3428e7e2d62454": "Beskriv åtgärden i meddelandet för att få en begäran om godkännande.",
-  "cabade81be502a32": "Godkänn alla steg"
+  "cabade81be502a32": "Godkänn alla steg",
+  "4140b0f7d5f99c44": "Uppgiften stoppades. Kontrollera fönstret innan du försöker igen.",
+  "cba9a3bc3c6ef7d8": "Uppgiften körs. Skärmbilder delas tills den stannar. Tryck på Esc för att stoppa.",
+  "b6332ffe786b16e3": "Använd en enda modell som stöder bilder i en ledig chatt för MiccloDive-uppgifter."
 }

@@ -22589,5 +22589,8 @@
   "651eb97aa4a93dbe": "Aucune saisie envoyée. Gardez la cible visible et vérifiez le nouvel aperçu.",
   "2ba19113ee1b9d8b": "Impossible de confirmer l’action. Vérifiez la fenêtre avant de réessayer.",
   "5a3428e7e2d62454": "Décrivez l’action dans votre message pour recevoir une demande d’approbation.",
-  "cabade81be502a32": "Approuver toutes les étapes"
+  "cabade81be502a32": "Approuver toutes les étapes",
+  "4140b0f7d5f99c44": "Tâche arrêtée. Vérifiez la fenêtre avant de réessayer.",
+  "cba9a3bc3c6ef7d8": "Tâche en cours. Les captures sont partagées jusqu’à son arrêt. Appuyez sur Échap pour l’arrêter.",
+  "b6332ffe786b16e3": "Pour les tâches MiccloDive, utilisez un seul modèle acceptant les images dans une discussion inactive."
 }

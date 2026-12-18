@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { readWindowSteps } from "./windowAssistantSession";
+import { readTaskReply, readWindowSteps } from "./windowAssistantSession";
 import { changedFrame } from "./windowFrames";
 
 const frame = { token: "abcdef123456", goal: 'Type "hello"' };
@@ -67,4 +67,13 @@ it("detects stale approval frames while tolerating capture noise", () => {
       sample.map(() => 128),
     ),
   ).toBe(true);
+});
+
+it("separates task navigation from review, completed tasks, stale and malformed replies", () => {
+  const result = (s: string) => readTaskReply("[t3-abcdef123456]: #" + s, frame)?.kind;
+  expect(result("next-click-200-300")).toBe("advance");
+  expect(result("click-200-300")).toBe("review");
+  expect(result("next-click-200-300_click-500-500")).toBe("invalid");
+  expect(result("done")).toBe("done");
+  expect(readTaskReply("[t3-000000000000]: #next-click-200-300", frame)).toBeUndefined();
 });
