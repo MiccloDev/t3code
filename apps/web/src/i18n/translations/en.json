@@ -22183,5 +22183,8 @@
   "2b1168e22488810b": ["Each message shares a frame with ", ["model"], "."],
   "603e695ecfa30041": "Window control unavailable. You can still ask about the image.",
   "c7b9c76f3f0a4a10": "Could not attach the window. Check the preview and attachment limit, then try again.",
-  "f574e91662aef3a8": "Reject"
+  "f574e91662aef3a8": "Reject",
+  "651eb97aa4a93dbe": "No input sent. Keep the target visible and review the new preview.",
+  "2ba19113ee1b9d8b": "Could not confirm the action. Check the window before trying again.",
+  "5a3428e7e2d62454": "Describe the action in your message to get an approval prompt."
 }

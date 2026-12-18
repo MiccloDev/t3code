@@ -22542,5 +22542,8 @@
   "2b1168e22488810b": ["Jede Nachricht teilt ein Fensterbild mit ", ["model"], "."],
   "603e695ecfa30041": "Die Fenstersteuerung ist nicht verfügbar. Du kannst weiterhin Fragen zum Bild stellen.",
   "c7b9c76f3f0a4a10": "Das Fensterbild konnte nicht angehängt werden. Prüfe die Vorschau und das Anhangslimit und versuche es erneut.",
-  "f574e91662aef3a8": "Ablehnen"
+  "f574e91662aef3a8": "Ablehnen",
+  "651eb97aa4a93dbe": "Keine Eingabe gesendet. Halte das Ziel sichtbar und prüfe die neue Vorschau.",
+  "2ba19113ee1b9d8b": "Die Aktion konnte nicht bestätigt werden. Prüfe das Fenster vor einem erneuten Versuch.",
+  "5a3428e7e2d62454": "Beschreibe die Aktion in deiner Nachricht, um sie freigeben zu können."
 }

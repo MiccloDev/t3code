@@ -1967,11 +1967,17 @@ it("shares a window through the selected chat model only on send and reviews the
     },
   };
   const pending = Promise.withResolvers<MediaStream>();
+  let proposals = 0;
   const assistant = vi.fn(
     async (request: WindowAssistantRequest): Promise<WindowAssistantResponse> => {
       if (request.kind === "connect") return { kind: "ready", session: "fixture", control: true };
       if (request.kind === "propose")
-        return { kind: "step", proposal: "first", step: request.step };
+        return {
+          kind: "step",
+          proposal: ++proposals === 1 ? "first" : "retry",
+          step: request.step,
+        };
+      if (request.kind === "approve" && request.proposal === "first") return { kind: "blocked" };
       return { kind: "ok" };
     },
   );
@@ -2037,6 +2043,22 @@ it("shares a window through the selected chat model only on send and reviews the
     session: "fixture",
     proposal: "first",
     point: { x: expect.closeTo(500, -1), y: expect.closeTo(500, -1) },
+  });
+  await expect.element(page.getByText(/No input sent/)).toBeVisible();
+  await expect.element(approve).toBeVisible();
+  expect(assistant.mock.calls.filter(([request]) => request.kind === "approve")).toHaveLength(1);
+  expect(assistant).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      kind: "propose",
+      step: expect.objectContaining({ x: expect.closeTo(500, -1), y: expect.closeTo(500, -1) }),
+    }),
+  );
+  await userEvent.click(approve);
+  await expect.element(approve).not.toBeInTheDocument();
+  expect(assistant).toHaveBeenLastCalledWith({
+    kind: "approve",
+    session: "fixture",
+    proposal: "retry",
   });
   await router.navigate({ to: `/${ENVIRONMENT_ID}/${b.id}` });
   await expect.element(stop).not.toBeInTheDocument();

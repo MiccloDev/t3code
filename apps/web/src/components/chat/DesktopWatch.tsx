@@ -75,7 +75,9 @@ export function DesktopWatch({
     step: WindowStep;
     proposal: string | null;
   }>();
-  const [status, setStatus] = useState<"stale" | "running" | "ok" | "manual">();
+  const [status, setStatus] = useState<
+    "stale" | "running" | "ok" | "manual" | "blocked" | "failed" | "instruction"
+  >();
   const native = useRef<{ session: string; control: boolean } | null>(null);
   const pending = useRef<SharedFrame | null>(null);
   const expiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -117,14 +119,10 @@ export function DesktopWatch({
     };
   }, [stop, release]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Only a completed chat reply for this particular capture can request a native marker or approval.
-  useLayoutEffect(() => {
-    const frame = pending.current;
+  const propose = useStableCallback((frame: SharedFrame, step: WindowStep, retry = false) => {
     const connection = native.current;
-    if (!frame || !connection?.control || !invoke || !reply) return;
-    const step = readWindowStep(reply, frame);
-    if (!step) return;
-    pending.current = null;
+    if (!connection?.control || !invoke) return;
+    if (!frame.goal.trim()) return setStatus("instruction");
     if (!video.current || !matchesWindow(video.current, frame)) return dismiss(true);
     const controller = session.current;
     void invoke({
@@ -145,25 +143,56 @@ export function DesktopWatch({
         )
           return;
         if (result?.kind !== "step") return dismiss(true);
+        setStatus(retry ? "blocked" : undefined);
         setReview({ frame, step: result.step, proposal: result.proposal });
         expiry.current = setTimeout(() => dismiss(!!result.proposal), 30000);
       });
-  }, [reply, invoke, dismiss]);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Only a completed chat reply for this particular capture can request a native marker or approval.
+  useLayoutEffect(() => {
+    const frame = pending.current;
+    if (!frame || !reply) return;
+    const step = readWindowStep(reply, frame);
+    if (!step) return;
+    pending.current = null;
+    propose(frame, step);
+  }, [reply, propose]);
+
+  function refreshReview(previous: SharedFrame, step: WindowStep) {
+    if (!video.current) return dismiss(true);
+    let frame: SharedFrame | null;
+    try {
+      frame = captureWindow(video.current, previous.goal);
+    } catch {
+      return dismiss(true);
+    }
+    if (!frame || frame.width !== previous.width || frame.height !== previous.height)
+      return dismiss(true);
+    propose(frame, step, true);
+  }
 
   async function approve(point?: { x: number; y: number }) {
     const connection = native.current;
     if (!review?.proposal || !connection || !invoke) return;
-    if (!video.current || !matchesWindow(video.current, review.frame)) return dismiss(true);
     clearTimeout(expiry.current);
     setReview(undefined);
     setStatus("running");
+    if (!video.current || !matchesWindow(video.current, review.frame)) {
+      if (review.step.action !== "click" && review.step.action !== "doubleClick")
+        return dismiss(true);
+      return refreshReview(review.frame, { ...review.step, ...point });
+    }
     const result = await invoke({
       kind: "approve",
       session: connection.session,
       proposal: review.proposal,
       ...(point ? { point } : {}),
     }).catch(() => null);
-    if (native.current === connection) setStatus(result?.kind === "ok" ? "ok" : "stale");
+    if (native.current !== connection) return;
+    if (result?.kind === "blocked")
+      return refreshReview(review.frame, { ...review.step, ...point });
+    setStatus(result?.kind === "ok" ? "ok" : result?.kind === "stale" ? "stale" : "failed");
   }
 
   function fail() {
@@ -316,11 +345,17 @@ export function DesktopWatch({
         <div className="mt-1 text-xs text-muted-foreground" role="status">
           {status === "stale"
             ? gt`Window changed or approval expired. Start again.`
-            : status === "running"
-              ? gt`Running step…`
-              : status === "manual"
-                ? gt`Window control unavailable. You can still ask about the image.`
-                : gt`Done`}
+            : status === "blocked"
+              ? gt`No input sent. Keep the target visible and review the new preview.`
+              : status === "failed"
+                ? gt`Could not confirm the action. Check the window before trying again.`
+                : status === "instruction"
+                  ? gt`Describe the action in your message to get an approval prompt.`
+                  : status === "running"
+                    ? gt`Running step…`
+                    : status === "manual"
+                      ? gt`Window control unavailable. You can still ask about the image.`
+                      : gt`Done`}
         </div>
       )}
       {review && (

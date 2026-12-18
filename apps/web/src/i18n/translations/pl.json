@@ -24092,5 +24092,8 @@
   "2b1168e22488810b": ["Każda wiadomość udostępnia zrzut okna modelowi ", ["model"], "."],
   "603e695ecfa30041": "Sterowanie oknem jest niedostępne. Nadal możesz pytać o obraz.",
   "c7b9c76f3f0a4a10": "Nie udało się dołączyć zrzutu okna. Sprawdź podgląd i limit załączników, a następnie spróbuj ponownie.",
-  "f574e91662aef3a8": "Odrzuć"
+  "f574e91662aef3a8": "Odrzuć",
+  "651eb97aa4a93dbe": "Nie wysłano polecenia. Upewnij się, że cel jest widoczny, i sprawdź nowy podgląd.",
+  "2ba19113ee1b9d8b": "Nie udało się potwierdzić działania. Przed kolejną próbą sprawdź okno.",
+  "5a3428e7e2d62454": "Opisz działanie w wiadomości, aby otrzymać prośbę o zatwierdzenie."
 }

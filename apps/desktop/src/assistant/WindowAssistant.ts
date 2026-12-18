@@ -107,10 +107,9 @@ export async function handleAssistant(
     const target = request.point
       ? { ...pending.target, step: { ...pending.target.step, ...request.point } }
       : pending.target;
-    const ok = await s.control.run(target).catch(() => false);
+    const outcome = await s.control.run(target).catch(() => "failed" as const);
     s.busy = false;
-    if (!ok) return { kind: "stale" };
-    return { kind: "ok" };
+    return { kind: outcome };
   }
   if (request.kind !== "propose" || !s.control || request.width <= 0 || request.height <= 0)
     return { kind: "unavailable" };

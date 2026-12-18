@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import { BrowserWindow, screen } from "electron";
+import { loadWindowsForegroundApi } from "../electron/WindowsForeground.ts";
 import type { InputReply, InputRequest, TargetStep } from "./WindowInputWorker.ts";
 
 const markerSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
@@ -24,7 +25,9 @@ export function bindControl(id: string, interrupt: () => void) {
   let overlay: BrowserWindow | undefined;
   let marking = false;
   let stopped = false;
-  let finish: ((ok: boolean) => void) | undefined;
+  let pid = 0;
+  type Outcome = "ok" | "blocked" | "failed";
+  let finish: ((result: Outcome) => void) | undefined;
   const send = (request: InputRequest) => {
     if (!stopped && child.connected)
       child.send(request, (error) => {
@@ -41,12 +44,12 @@ export function bindControl(id: string, interrupt: () => void) {
     if (stopped) return;
     stopped = true;
     clear();
-    finish?.(false);
+    finish?.("failed");
     child.kill();
   }
   const invoke = (request: InputRequest) =>
-    new Promise<boolean>((resolve) => {
-      if (stopped || finish) return resolve(false);
+    new Promise<Outcome>((resolve) => {
+      if (stopped || finish) return resolve("failed");
       const deadline = setTimeout(close, 4500);
       finish = (value) => {
         clearTimeout(deadline);
@@ -85,26 +88,38 @@ export function bindControl(id: string, interrupt: () => void) {
         });
         overlay.setIgnoreMouseEvents(true);
         overlay.setContentProtection(true);
-        void overlay
+        const marker = overlay;
+        void marker
           .loadURL("data:image/svg+xml;charset=utf-8," + encodeURIComponent(markerSvg))
-          .catch(clear);
+          .catch(() => {
+            if (overlay === marker) clear();
+          });
       }
       overlay.setPosition(x - 48, y - 48);
       overlay.showInactive();
     } else if (message.kind === "hidden") overlay?.hide();
-    else if (message.kind === "ready" || message.kind === "complete" || message.kind === "failed")
-      finish?.(message.kind !== "failed");
+    else if (message.kind === "ready") {
+      pid = message.pid;
+      finish?.("ok");
+    } else if (message.kind !== "marker")
+      finish?.(message.kind === "complete" ? "ok" : message.kind);
   });
   return {
-    ready: invoke({ kind: "bind", id }),
+    ready: invoke({ kind: "bind", id }).then((result) => result === "ok"),
     clear,
     close,
     mark(target: TargetStep) {
       marking = true;
       send({ kind: "mark", target });
     },
-    run(target: TargetStep) {
+    async run(target: TargetStep): Promise<Outcome> {
       clear();
+      // The user clicked Approve in Electron. Its background worker has no foreground rights.
+      const api = await loadWindowsForegroundApi();
+      const hwnd = BigInt(id);
+      if (stopped || !pid || api.getWindowThreadAndProcessId(hwnd).processId !== pid)
+        return "blocked";
+      if (api.getForegroundWindow() !== hwnd) api.setForegroundWindow(hwnd);
       return invoke({ kind: "run", target });
     },
   };

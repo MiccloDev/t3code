@@ -8,7 +8,7 @@ const control = vi.hoisted(() => ({
   clear: vi.fn(),
   close: vi.fn(),
   mark: vi.fn(),
-  run: vi.fn(async () => true),
+  run: vi.fn(async (): Promise<"ok" | "blocked" | "failed"> => "ok"),
 }));
 vi.mock("./WindowControl.ts", () => ({ bindControl: () => control }));
 
@@ -70,6 +70,19 @@ describe("window assistant", () => {
       step: { ...click, ...action.point },
     });
   });
+  it.each(["blocked", "failed"] as const)(
+    "reports %s separately and consumes the approval",
+    async (kind) => {
+      const session = await start();
+      const response = await handleAssistant(owner, { ...task, session });
+      if (response.kind !== "step" || !response.proposal) throw new Error("No proposal");
+      const request = { kind: "approve", session, proposal: response.proposal } as const;
+      control.run.mockResolvedValueOnce(kind);
+      expect(await handleAssistant(owner, request)).toEqual({ kind });
+      expect(await handleAssistant(owner, request)).toEqual({ kind: "stale" });
+      expect(control.run).toHaveBeenCalledOnce();
+    },
+  );
   it("invalidates approvals after timeout, pause and navigation", async () => {
     using _clock = { [Symbol.dispose]: () => vi.useRealTimers() };
     vi.useFakeTimers();

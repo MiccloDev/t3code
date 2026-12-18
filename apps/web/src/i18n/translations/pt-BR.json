@@ -22491,5 +22491,8 @@
   "2b1168e22488810b": ["Cada mensagem compartilha uma captura com ", ["model"], "."],
   "603e695ecfa30041": "O controle da janela está indisponível. Você ainda pode perguntar sobre a imagem.",
   "c7b9c76f3f0a4a10": "Não foi possível anexar a captura. Confira a prévia e o limite de anexos e tente novamente.",
-  "f574e91662aef3a8": "Rejeitar"
+  "f574e91662aef3a8": "Rejeitar",
+  "651eb97aa4a93dbe": "Nenhum comando enviado. Mantenha o alvo visível e confira a nova prévia.",
+  "2ba19113ee1b9d8b": "Não foi possível confirmar a ação. Verifique a janela antes de tentar novamente.",
+  "5a3428e7e2d62454": "Descreva a ação na mensagem para receber uma solicitação de aprovação."
 }

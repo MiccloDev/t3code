@@ -1,10 +1,7 @@
 // @effect-diagnostics globalTimers:off globalDate:off -- Native key polling runs entirely in the standalone input child.
 import { DataType, load, open } from "ffi-rs";
 import { inputSim } from "@crowecawcaw/xa11y";
-import {
-  activateWindowsForegroundWithApi,
-  loadWindowsForegroundApi,
-} from "../electron/WindowsForeground.ts";
+import { loadWindowsForegroundApi } from "../electron/WindowsForeground.ts";
 import type { WindowStep } from "@t3tools/contracts";
 
 export type TargetStep = { step: WindowStep; width: number; height: number };
@@ -13,7 +10,8 @@ export type InputRequest =
   | { kind: "mark" | "run"; target: TargetStep }
   | { kind: "clear" };
 export type InputReply =
-  | { kind: "ready" | "complete" | "failed" | "hidden" | "interrupt" }
+  | { kind: "ready"; pid: number }
+  | { kind: "complete" | "failed" | "blocked" | "hidden" | "interrupt" }
   | { kind: "marker"; x: number; y: number };
 
 function reply(message: InputReply) {
@@ -109,18 +107,19 @@ async function start() {
   }
 
   async function execute(target: TargetStep) {
-    if (!valid()) throw new Error("Window closed");
-    const handle = Buffer.alloc(8);
-    handle.writeBigUInt64LE(hwnd);
-    if (!activateWindowsForegroundWithApi(handle, api)) throw new Error("Focus denied");
+    const current = revision;
+    // Windows can finish activating the other process after SetForegroundWindow returns.
+    for (let i = 0; i < 20 && api.getForegroundWindow() !== hwnd; i++) {
+      if (current !== revision || !valid() || api.isKeyDown(27)) return "blocked";
+      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    }
     const point = locateForInput(target);
-    if (!point || [1, 2, 4, 16, 17, 18, 27, 91, 92].some(api.isKeyDown))
-      throw new Error("Input interrupted");
+    if (current !== revision || !point || [1, 2, 4, 16, 17, 18, 27, 91, 92].some(api.isKeyDown))
+      return "blocked";
     const { x, y } = point;
     const { action, text } = target.step;
     const input = inputSim();
     if (action === "type") {
-      const current = revision;
       for (const character of text) {
         if (current !== revision || !locateForInput(target) || api.isKeyDown(27))
           throw new Error("Typing interrupted");
@@ -129,7 +128,7 @@ async function start() {
       return;
     }
     if (action === "tab" || action === "enter" || action === "escape") return input.press(action);
-    if (!ownsPoint(x, y)) throw new Error("Target obscured");
+    if (!ownsPoint(x, y)) return "blocked";
     if (action === "click") return input.click([x, y]);
     if (action === "doubleClick") return input.doubleClick([x, y]);
     if (action === "scrollUp" || action === "scrollDown")
@@ -145,7 +144,7 @@ async function start() {
         if (hwnd !== 0n) return;
         hwnd = BigInt(request.id);
         pid = api.getWindowThreadAndProcessId(hwnd).processId;
-        reply({ kind: valid() ? "ready" : "failed" });
+        reply(valid() ? { kind: "ready", pid } : { kind: "failed" });
         break;
       }
       case "clear":
@@ -166,7 +165,7 @@ async function start() {
       }
       case "run":
         void execute(request.target).then(
-          () => reply({ kind: "complete" }),
+          (result) => reply({ kind: result === "blocked" ? "blocked" : "complete" }),
           () => reply({ kind: "failed" }),
         );
         break;

@@ -22586,5 +22586,8 @@
   "2b1168e22488810b": ["Chaque message partage une capture avec ", ["model"], "."],
   "603e695ecfa30041": "Le contrôle de la fenêtre est indisponible. Vous pouvez toujours poser des questions sur l’image.",
   "c7b9c76f3f0a4a10": "Impossible de joindre la capture. Vérifiez l’aperçu et la limite de pièces jointes, puis réessayez.",
-  "f574e91662aef3a8": "Refuser"
+  "f574e91662aef3a8": "Refuser",
+  "651eb97aa4a93dbe": "Aucune saisie envoyée. Gardez la cible visible et vérifiez le nouvel aperçu.",
+  "2ba19113ee1b9d8b": "Impossible de confirmer l’action. Vérifiez la fenêtre avant de réessayer.",
+  "5a3428e7e2d62454": "Décrivez l’action dans votre message pour recevoir une demande d’approbation."
 }

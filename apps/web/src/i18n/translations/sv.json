@@ -22314,5 +22314,8 @@
   "2b1168e22488810b": ["Varje meddelande delar en bild med ", ["model"], "."],
   "603e695ecfa30041": "Fönsterstyrning är inte tillgänglig. Du kan fortfarande fråga om bilden.",
   "c7b9c76f3f0a4a10": "Det gick inte att bifoga bilden. Kontrollera förhandsvisningen och gränsen för bilagor och försök igen.",
-  "f574e91662aef3a8": "Avvisa"
+  "f574e91662aef3a8": "Avvisa",
+  "651eb97aa4a93dbe": "Ingen inmatning skickades. Håll målet synligt och granska den nya förhandsvisningen.",
+  "2ba19113ee1b9d8b": "Det gick inte att bekräfta åtgärden. Kontrollera fönstret innan du försöker igen.",
+  "5a3428e7e2d62454": "Beskriv åtgärden i meddelandet för att få en begäran om godkännande."
 }

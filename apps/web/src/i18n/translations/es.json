@@ -22475,5 +22475,8 @@
   "2b1168e22488810b": ["Cada mensaje comparte una captura con ", ["model"], "."],
   "603e695ecfa30041": "El control de la ventana no está disponible. Puedes seguir preguntando sobre la imagen.",
   "c7b9c76f3f0a4a10": "No se pudo adjuntar la captura. Comprueba la vista previa y el límite de archivos adjuntos y vuelve a intentarlo.",
-  "f574e91662aef3a8": "Rechazar"
+  "f574e91662aef3a8": "Rechazar",
+  "651eb97aa4a93dbe": "No se envió ninguna entrada. Mantén el objetivo visible y revisa la nueva vista previa.",
+  "2ba19113ee1b9d8b": "No se pudo confirmar la acción. Revisa la ventana antes de volver a intentarlo.",
+  "5a3428e7e2d62454": "Describe la acción en tu mensaje para recibir una solicitud de aprobación."
 }

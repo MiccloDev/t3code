@@ -78,7 +78,16 @@ export const WindowAssistantResponse = Schema.Union([
     proposal: Schema.NullOr(Schema.String),
   }),
   Schema.Struct({
-    kind: Schema.Literals(["ok", "stopped", "offline", "invalid", "stale", "unavailable"]),
+    kind: Schema.Literals([
+      "ok",
+      "stopped",
+      "offline",
+      "invalid",
+      "stale",
+      "unavailable",
+      "blocked",
+      "failed",
+    ]),
   }),
 ]);
 export type WindowAssistantResponse = typeof WindowAssistantResponse.Type;
