@@ -24,6 +24,7 @@ import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import {
   AuthOrchestrationOperateScope,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   type ChatReplyStyle,
   type ComposerContextRecord,
   type OrchestrationMessageContext,
@@ -1030,7 +1031,7 @@ export function useComposerSend(input: ComposerSendInput) {
     });
     const {
       files: composerFilesSnapshot,
-      attachments: composerAttachmentsSnapshot,
+      attachments: draftAttachments,
       terminalContexts: composerTerminalContextsSnapshot,
       previewAnnotations: composerPreviewAnnotationsSnapshot,
       reviewComments: composerReviewCommentsSnapshot,
@@ -1147,11 +1148,37 @@ export function useComposerSend(input: ComposerSendInput) {
         return;
       }
     }
+    const windowFrame =
+      !directAnnotation &&
+      !detachedOverride &&
+      !multipleModelSelections &&
+      submissionIntent === "foreground" &&
+      !trimmed.startsWith("/") &&
+      isCurrentRouteThread()
+        ? sendCtx.captureWindow?.(trimmed)
+        : undefined;
+    if (
+      windowFrame === null ||
+      (windowFrame && draftAttachments.length >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS)
+    ) {
+      setThreadError(
+        threadIdForSend,
+        m(
+          msg(
+            "Could not attach the window. Check the preview and attachment limit, then try again.",
+          ),
+        ),
+      );
+      return;
+    }
+    const composerAttachmentsSnapshot = windowFrame
+      ? [...draftAttachments, windowFrame.attachment]
+      : draftAttachments;
     // Records bind attachments by the id each side knows: the local id for the optimistic
     // row, the upload id (or local id on the data-URL path) on the wire; the server
     // rebinds them to the persisted id.
-    const buildOutgoingMessageContext = (attachmentIds: ReadonlyArray<string>) =>
-      withReplyStyle(
+    const buildOutgoingMessageContext = (attachmentIds: ReadonlyArray<string>) => {
+      const context = withReplyStyle(
         buildMessageContext({
           terminalContexts: composerTerminalContextsSnapshot,
           reviewComments: composerReviewCommentsSnapshot,
@@ -1165,6 +1192,10 @@ export function useComposerSend(input: ComposerSendInput) {
           })),
         }),
       );
+      return context && windowFrame?.token
+        ? { ...context, windowFrame: windowFrame.token }
+        : context;
+    };
     const outgoingMessageContext = buildOutgoingMessageContext(
       composerAttachmentsSnapshot.map((attachment) => attachment.id),
     );
@@ -1325,7 +1356,7 @@ export function useComposerSend(input: ComposerSendInput) {
     if (approvalsToDecline.length > 0 || approvalFeedbackTarget !== undefined) {
       // A draft edited since send, or a paste still landing in it, is no longer the message
       // the user sent.
-      const attachmentIdsAtSend = composerAttachmentsSnapshot.map((attachment) => attachment.id);
+      const attachmentIdsAtSend = draftAttachments.map((attachment) => attachment.id);
       // A direct annotation send writes its image and reference into the draft as it sends,
       // so the live draft may still lack them; anything else differing is a real edit.
       const annotationImageId = directAnnotation?.image?.id;
@@ -1758,6 +1789,8 @@ export function useComposerSend(input: ComposerSendInput) {
     }
 
     if (failure !== null) {
+      if (windowFrame && turnUsesAttachmentUploads)
+        releaseDraftAttachments([windowFrame.attachment]);
       if (isLocalDraftThread && draftId && draftThread) {
         restoreFailedDraftThread(
           draftId,
@@ -1797,7 +1830,7 @@ export function useComposerSend(input: ComposerSendInput) {
         }
         const failedFiles = new Map<string, File>();
         const standaloneReferences: string[] = [];
-        for (const attachment of composerAttachmentsSnapshot) {
+        for (const attachment of draftAttachments) {
           const record = copyableAttachmentContextRecord(
             attachment,
             readAttachmentUpload(attachment.id),

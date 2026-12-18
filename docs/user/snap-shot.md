@@ -18,22 +18,13 @@ Available in the desktop app on **macOS**, **Windows**, and **Linux (Wayland)** 
 
 ## Watch a window
 
-Select **Watch a window** beside the paperclip in chat and choose a window on this device. The preview stays local and has no audio. Choose **Attach frame** to add a still image to the draft, then type or dictate your question. The image follows the same upload rules as other attachments, including when connected to a remote environment.
+In desktop chat, choose a model that accepts images. Select **Watch a window** beside the paperclip, pick a window and type or dictate as usual. For example, ask “What does this error mean?” or “Show me where to change the font.”
 
-Select **Stop preview** or switch chats to stop watching. Stopping leaves any attached images in the draft. Remove them individually if you no longer need them.
+While the preview is on, each normal chat message includes a fresh screenshot of the selected window. The image goes to your selected provider and stays in chat like other attachments. Review the window for private content before sending. No window audio is captured. The browser version lets you add a still image manually with **Attach frame**.
 
-### Use the desktop assistant
+On Windows, the model can point to a control or propose a single action when you ask it to do something. Bring the shared window to the front to see the pointer. Check the target in the preview and click the image to correct it if needed. Choose **Approve step** or **Reject**. To request typing, quote the exact text, such as `Type "Project notes"`. Send another message to share the result or request the next step.
 
-In the desktop app, start Ollama on this computer with a local vision model installed. Open a window preview, choose **Desktop assistant**, select a model, and enter a task. **Start** sends the first frame and subsequent changes to local Ollama. The assistant keeps up to six observations for review in the preview. These images stay separate from your chat unless you choose **Attach frame**.
-
-- **Watch** answers a question as the window changes.
-- **Guide** suggests the next step. On Windows, bring the selected window to the front to see the pointer.
-- **Control** on Windows proposes one click, double-click, scroll, key press, or text entry at a time. For typing, put the exact text in double quotes, such as `Type "Project notes"`.
-- **Collaborate** adds spoken feedback when a local system voice is available. Use the microphone to interrupt and give another instruction. Dictation uses your T3 voice settings, which may send audio to a separate transcription service.
-
-Check the proposed action and its target. Models can miss small controls. Click the review image to correct the target, then choose **Approve step** or **Reject**. Approval brings the selected window to the front. If the window changes or the 30-second approval expires, start again.
-
-Use **Pause** to stop analysis while keeping the preview. On Windows with control available, press **Esc** twice quickly to interrupt from another window. Closing the preview clears the observation history.
+Select **Stop preview** or switch chats to stop sharing. On Windows with control available you can also press **Esc** twice quickly. Stopping leaves earlier screenshots in the conversation.
 
 ## Linux Wayland desktops
 

@@ -389,6 +389,7 @@ export interface ChatComposerHandle {
   }) => void;
   addTerminalContext: (selection: TerminalContextSelection) => void;
   getSendContext: () => {
+    captureWindow?: DesktopWatchHandle["capture"] | undefined;
     answeringPendingUserInput: boolean;
     prompt: string;
     images: ComposerImageAttachment[];
@@ -1353,6 +1354,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerFooterHasWideActions = activePendingProgress !== null;
   const canWatchWindow =
     showComposerAttachAction &&
+    !isEditingQueuedMessage &&
+    multipleModelSelections === null &&
     !isComposerCollapsedMobile &&
     !activePendingProgress &&
     typeof navigator.mediaDevices?.getDisplayMedia === "function";
@@ -3745,6 +3748,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         });
       },
       getSendContext: () => ({
+        captureWindow: desktopWatchRef.current?.capture,
         answeringPendingUserInput: activePendingProgress !== null,
         shownPendingApprovalIds: pendingApprovals
           .map((approval) => approval.requestId)
@@ -4186,9 +4190,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
               {canWatchWindow ? (
                 <DesktopWatch
-                  key={attachmentTargetKey}
+                  key={JSON.stringify([environmentId, activeThreadId ?? draftId])}
                   ref={desktopWatchRef}
-                  environmentId={environmentId}
+                  threadRef={routeThreadRef}
+                  model={selectedModel}
                   onAttach={addComposerAttachmentsAndFocus}
                 />
               ) : null}

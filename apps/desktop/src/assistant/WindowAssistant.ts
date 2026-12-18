@@ -1,8 +1,11 @@
 // @effect-diagnostics globalTimers:off globalDate:off cryptoRandomUUID:off -- Native callbacks issue single-use IDs and expire them even while the renderer is suspended.
 import type { BrowserWindow, DesktopCapturerSource } from "electron";
-import type { WindowAssistantRequest, WindowAssistantResponse } from "@t3tools/contracts";
+import {
+  windowIntent,
+  type WindowAssistantRequest,
+  type WindowAssistantResponse,
+} from "@t3tools/contracts";
 import { WINDOW_ASSISTANT_STOP_CHANNEL } from "../ipc/channels.ts";
-import { readWindow, visionModels } from "./Vision.ts";
 import { bindControl } from "./WindowControl.ts";
 import type { TargetStep } from "./WindowInputWorker.ts";
 
@@ -11,19 +14,14 @@ type Session = {
   label: string;
   handle: string | undefined;
   control?: ReturnType<typeof bindControl>;
-  models: readonly string[];
-  active?: AbortController;
   proposal?: { key: string; target: TargetStep; expires: number };
   expiry?: ReturnType<typeof setTimeout>;
-  history: string[];
   busy: boolean;
   cleanup?: () => void;
 };
 const sessions = new WeakMap<BrowserWindow, Session>();
 
 function pause(s: Session) {
-  s.active?.abort();
-  delete s.active;
   clearTimeout(s.expiry);
   delete s.proposal;
   s.control?.clear();
@@ -48,8 +46,6 @@ export function selectWindow(
     handle,
     key: crypto.randomUUID(),
     label: source.name,
-    models: [],
-    history: [],
     busy: false,
   };
   sessions.set(owner, s);
@@ -57,11 +53,14 @@ export function selectWindow(
   const end = () => {
     if (sessions.get(owner) === s) close(owner);
   };
+  const navigation = (event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
+    if (event.isMainFrame && !event.isSameDocument) end();
+  };
   owner.once("closed", end);
-  contents.once("did-start-loading", end);
+  contents.on("did-start-navigation", navigation);
   s.cleanup = () => {
     owner.removeListener("closed", end);
-    contents.removeListener("did-start-loading", end);
+    contents.removeListener("did-start-navigation", navigation);
   };
 }
 
@@ -72,9 +71,7 @@ export async function handleAssistant(
   const s = sessions.get(owner);
   if (!s) return { kind: "unavailable" };
   if (request.kind === "connect") {
-    if (s.label !== request.label || s.active || s.control) return { kind: "unavailable" };
-    const task = new AbortController();
-    s.active = task;
+    if (s.label !== request.label || s.control) return { kind: "unavailable" };
     if (s.handle) {
       s.control = bindControl(s.handle, () => {
         if (sessions.get(owner) !== s) return;
@@ -82,21 +79,13 @@ export async function handleAssistant(
         owner.webContents.send(WINDOW_ASSISTANT_STOP_CHANNEL, s.key);
       });
     }
-    s.models = await visionModels(AbortSignal.any([task.signal, AbortSignal.timeout(6000)])).catch(
-      () => [],
-    );
     const control = (await s.control?.ready) ?? false;
     if (sessions.get(owner) !== s) return { kind: "stopped" };
-    if (task.signal.aborted) {
-      close(owner);
-      return { kind: "stopped" };
-    }
-    delete s.active;
     if (!control) {
       s.control?.close();
       delete s.control;
     }
-    return { kind: "ready", session: s.key, models: s.models, control };
+    return { kind: "ready", session: s.key, control };
   }
   if (s.key !== request.session) return { kind: "stale" };
   if (request.kind === "disconnect") {
@@ -105,7 +94,6 @@ export async function handleAssistant(
   }
   if (request.kind === "pause") {
     pause(s);
-    s.history = [];
     return { kind: "ok" };
   }
   if (s.busy) return { kind: "unavailable" };
@@ -122,28 +110,27 @@ export async function handleAssistant(
     const ok = await s.control.run(target).catch(() => false);
     s.busy = false;
     if (!ok) return { kind: "stale" };
-    s.history.push("Approved and performed: " + pending.target.step.action);
     return { kind: "ok" };
   }
-  if (
-    request.kind !== "analyze" ||
-    !s.models.includes(request.model) ||
-    !request.goal.trim() ||
-    request.width <= 0 ||
-    request.height <= 0 ||
-    (!s.control && (request.mode === "control" || request.mode === "collaborate"))
-  )
+  if (request.kind !== "propose" || !s.control || request.width <= 0 || request.height <= 0)
     return { kind: "unavailable" };
   pause(s);
-  const task = new AbortController();
-  s.active = task;
-  const signal = AbortSignal.any([task.signal, AbortSignal.timeout(60000)]);
-  const step = await readWindow(request, s.history, signal).catch(() => null);
-  if (task.signal.aborted || sessions.get(owner) !== s) return { kind: "stopped" };
-  delete s.active;
-  if (!step) return { kind: "invalid" };
+  const { step } = request;
+  const intent = windowIntent(request.goal);
+  if (
+    !request.goal.trim() ||
+    intent === "observe" ||
+    (intent === "guide" && step.action !== "point")
+  )
+    return { kind: "invalid" };
+  if (
+    step.action === "type" &&
+    (!step.text.trim() ||
+      /[\p{Cc}\p{Cf}]/u.test(step.text) ||
+      /["“]([^"”]+)["”]/u.exec(request.goal)?.[1] !== step.text)
+  )
+    return { kind: "invalid" };
   const target = { step, width: request.width, height: request.height };
-  s.history = [...s.history.slice(-3), step.note];
   if (["point", "click", "doubleClick", "scrollUp", "scrollDown"].includes(step.action))
     s.control?.mark(target);
   if (!["wait", "done", "point"].includes(step.action) && s.control) {

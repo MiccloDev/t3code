@@ -662,6 +662,7 @@ it.each([
 function makeLocalCommandHarness(input: {
   readonly text: string;
   readonly replyStyle?: "normal" | "concise";
+  readonly windowFrame?: string;
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
   readonly steeringRestart?: boolean;
@@ -778,7 +779,14 @@ function makeLocalCommandHarness(input: {
     text: input.text,
     ...(input.replyStyle === undefined
       ? {}
-      : { context: { version: 1 as const, records: [], replyStyle: input.replyStyle } }),
+      : {
+          context: {
+            version: 1 as const,
+            records: [],
+            replyStyle: input.replyStyle,
+            windowFrame: input.windowFrame,
+          },
+        }),
     attachments: [],
     streaming: false,
     createdBy: input.createdBy ?? "user",
@@ -4027,12 +4035,15 @@ effectIt.effect.each([
     const harness = makeLocalCommandHarness({
       text: "Explain this error",
       replyStyle,
+      windowFrame: "af043f315b23",
       sideChat: { contextRun: "delivered" },
     });
     yield* harness.start;
     expect(harness.startTurn).toHaveBeenCalledOnce();
     const text = harness.startTurn.mock.calls[0]?.[0].message.text;
     expect(text).toContain("Explain this error\n\n<T3ReplyStyle>");
+    expect(text).toContain("window-af043f315b23.jpg");
+    expect(text).toContain("No action or pointer.");
     expect(text).toContain(expected);
   }),
 );

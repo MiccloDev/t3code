@@ -473,6 +473,7 @@ export const layer: Layer.Layer<
                       records: message.context?.records ?? [],
                     }),
                     message.context?.replyStyle,
+                    message.context?.windowFrame,
                   ),
                 ),
                 attachments: message.attachments,

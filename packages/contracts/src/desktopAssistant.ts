@@ -1,7 +1,24 @@
 import * as Schema from "effect/Schema";
 
-export const AssistantMode = Schema.Literals(["watch", "guide", "control", "collaborate"]);
-export type AssistantMode = typeof AssistantMode.Type;
+/** Cap obvious questions and requests for instruction even if a model suggests an action. */
+export function windowIntent(input: string) {
+  const text = input.trim().replace(/^(?:(?:can|could|would|will) you |please )+/i, "");
+  if (/\b(?:do not|don['’]t|never) (?:click|type|act|interact|control|touch)\b/i.test(text))
+    return "observe";
+  if (
+    /^(?:show me|guide me|walk me through|teach me|where|how (?:can|do|would|should|to)|which (?:button|menu|option)|point (?:out|to))\b/i.test(
+      text,
+    )
+  )
+    return "guide";
+  if (
+    /^(?:what|why|when|is|are|does|did|describe|explain|summari[sz]e|read|tell me what)\b/i.test(
+      text,
+    )
+  )
+    return "observe";
+  return "auto";
+}
 
 const identifier = Schema.String.check(Schema.isMaxLength(200));
 const coordinate = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1000 }));
@@ -33,15 +50,10 @@ export const WindowAssistantRequest = Schema.Union([
   }),
   Schema.Struct({ kind: Schema.Literals(["pause", "disconnect"]), session: identifier }),
   Schema.Struct({
-    kind: Schema.Literal("analyze"),
+    kind: Schema.Literal("propose"),
     session: identifier,
-    mode: AssistantMode,
-    model: identifier,
-    goal: Schema.String.check(Schema.isMaxLength(2000)),
-    image: Schema.String.check(
-      Schema.isMaxLength(3000000),
-      Schema.isPattern(/^[A-Za-z0-9+/]+={0,2}$/),
-    ),
+    step: WindowStep,
+    goal: Schema.String.check(Schema.isMaxLength(20000)),
     width: Schema.Int,
     height: Schema.Int,
   }),
@@ -58,7 +70,6 @@ export const WindowAssistantResponse = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("ready"),
     session: Schema.String,
-    models: Schema.Array(Schema.String),
     control: Schema.Boolean,
   }),
   Schema.Struct({

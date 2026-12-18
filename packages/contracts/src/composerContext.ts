@@ -323,6 +323,7 @@ export const OrchestrationMessageContext = Schema.Struct({
   version: Schema.Literal(1),
   guest: Schema.optional(GuestMessageAttribution),
   replyStyle: Schema.optional(ChatReplyStyle),
+  windowFrame: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-f0-9]{12}$/))),
   records: Schema.Array(Schema.Unknown)
     .check(
       Schema.isMaxLength(COMPOSER_CONTEXT_MAX_RECORDS),

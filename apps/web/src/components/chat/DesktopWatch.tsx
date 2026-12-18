@@ -1,6 +1,13 @@
 import { T, useGT } from "gt-react";
-import type { EnvironmentId } from "@t3tools/contracts";
-import { WindowAssistantPanel } from "./WindowAssistantPanel";
+import type { ScopedThreadRef, WindowStep } from "@t3tools/contracts";
+import { useTimelineVisibleTurnItems } from "~/state/entities";
+import {
+  captureWindow,
+  matchesWindow,
+  readWindowStep,
+  type SharedFrame,
+} from "./windowAssistantSession";
+import { WindowStepReview } from "./WindowAssistantPanel";
 import { CameraIcon, MonitorPlayIcon, XIcon } from "lucide-react";
 import { type Ref, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -9,6 +16,9 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export interface DesktopWatchHandle {
   start: () => void;
+  capture: (
+    goal: string,
+  ) => { attachment: SharedFrame["attachment"]; token: string | undefined } | null | undefined;
 }
 
 export function DesktopWatchButton({ onStart }: { onStart: () => void }) {
@@ -40,10 +50,12 @@ async function captureFrame(video: HTMLVideoElement) {
 
 export function DesktopWatch({
   ref,
-  environmentId,
+  threadRef,
+  model,
   onAttach,
 }: {
-  environmentId: EnvironmentId;
+  threadRef: ScopedThreadRef;
+  model: string;
   ref: Ref<DesktopWatchHandle>;
   onAttach: (files: File[]) => void;
 }) {
@@ -53,20 +65,106 @@ export function DesktopWatch({
   const [label, setLabel] = useState("");
   const [phase, setPhase] = useState<"idle" | "starting" | "live" | "attaching" | "error">("idle");
 
-  const stop = useStableCallback(() => {
+  const invoke = window.desktopBridge?.windowAssistant;
+  const latest = useTimelineVisibleTurnItems(
+    phase === "live" && invoke ? threadRef : null,
+  ).findLast((row) => row.item.type === "assistant_message")?.item;
+  const reply = latest?.type === "assistant_message" && !latest.streaming ? latest.text : undefined;
+  const [review, setReview] = useState<{
+    frame: SharedFrame;
+    step: WindowStep;
+    proposal: string | null;
+  }>();
+  const [status, setStatus] = useState<"stale" | "running" | "ok" | "manual">();
+  const native = useRef<{ session: string; control: boolean } | null>(null);
+  const pending = useRef<SharedFrame | null>(null);
+  const expiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const release = useStableCallback(() => {
     session.current?.abort();
     session.current = null;
+    clearTimeout(expiry.current);
+    pending.current = null;
+    const connection = native.current;
+    native.current = null;
+    if (connection)
+      void invoke?.({ kind: "disconnect", session: connection.session }).catch(() => undefined);
+  });
+  const dismiss = useStableCallback((stale = false) => {
+    pending.current = null;
+    clearTimeout(expiry.current);
+    setReview(undefined);
+    setStatus(stale ? "stale" : undefined);
+    if (native.current)
+      void invoke?.({ kind: "pause", session: native.current.session }).catch(() => undefined);
+  });
+  const stop = useStableCallback(() => {
+    release();
+    setReview(undefined);
+    setStatus(undefined);
     setPhase("idle");
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release the local media tracks on navigation or draft replacement.
   useLayoutEffect(() => {
     window.addEventListener("pagehide", stop);
+    const unsubscribe = window.desktopBridge?.onWindowAssistantStop?.((key) => {
+      if (native.current?.session === key) stop();
+    });
     return () => {
       window.removeEventListener("pagehide", stop);
-      session.current?.abort();
+      unsubscribe?.();
+      release();
     };
-  }, [stop]);
+  }, [stop, release]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Only a completed chat reply for this particular capture can request a native marker or approval.
+  useLayoutEffect(() => {
+    const frame = pending.current;
+    const connection = native.current;
+    if (!frame || !connection?.control || !invoke || !reply) return;
+    const step = readWindowStep(reply, frame);
+    if (!step) return;
+    pending.current = null;
+    if (!video.current || !matchesWindow(video.current, frame)) return dismiss(true);
+    const controller = session.current;
+    void invoke({
+      kind: "propose",
+      session: connection.session,
+      goal: frame.goal.slice(0, 20000),
+      step,
+      width: frame.width,
+      height: frame.height,
+    })
+      .catch(() => null)
+      .then((result) => {
+        if (
+          !controller ||
+          controller.signal.aborted ||
+          pending.current ||
+          native.current !== connection
+        )
+          return;
+        if (result?.kind !== "step") return dismiss(true);
+        setReview({ frame, step: result.step, proposal: result.proposal });
+        expiry.current = setTimeout(() => dismiss(!!result.proposal), 30000);
+      });
+  }, [reply, invoke, dismiss]);
+
+  async function approve(point?: { x: number; y: number }) {
+    const connection = native.current;
+    if (!review?.proposal || !connection || !invoke) return;
+    if (!video.current || !matchesWindow(video.current, review.frame)) return dismiss(true);
+    clearTimeout(expiry.current);
+    setReview(undefined);
+    setStatus("running");
+    const result = await invoke({
+      kind: "approve",
+      session: connection.session,
+      proposal: review.proposal,
+      ...(point ? { point } : {}),
+    }).catch(() => null);
+    if (native.current === connection) setStatus(result?.kind === "ok" ? "ok" : "stale");
+  }
 
   function fail() {
     stop();
@@ -102,6 +200,18 @@ export function DesktopWatch({
       setLabel(track.label);
       element.srcObject = stream;
       await element.play();
+      if (signal.aborted) return;
+      if (invoke) {
+        const result = await invoke({ kind: "connect", label: track.label }).catch(() => null);
+        if (result?.kind === "ready") {
+          if (signal.aborted) {
+            void invoke({ kind: "disconnect", session: result.session }).catch(() => undefined);
+            return;
+          }
+          native.current = result;
+        }
+        if (!native.current?.control) setStatus("manual");
+      }
       if (!signal.aborted) setPhase("live");
     } catch (cause) {
       if (signal.aborted) return;
@@ -110,7 +220,28 @@ export function DesktopWatch({
     }
   }
 
-  useImperativeHandle(ref, () => ({ start }));
+  useImperativeHandle(ref, () => ({
+    start,
+    capture(goal) {
+      if (!invoke || phase === "idle" || phase === "error" || !session.current) return undefined;
+      if (phase !== "live" || !video.current || status === "running") return null;
+      let frame: SharedFrame | null;
+      try {
+        frame = captureWindow(video.current, goal);
+      } catch {
+        return null;
+      }
+      if (!frame) return null;
+      if (native.current?.control) {
+        dismiss();
+        pending.current = frame;
+      }
+      return {
+        attachment: frame.attachment,
+        token: native.current?.control ? frame.token : undefined,
+      };
+    },
+  }));
 
   async function attach() {
     const active = session.current;
@@ -147,11 +278,11 @@ export function DesktopWatch({
           ) : (
             <>
               <div className="font-medium">
-                <T>Live preview</T>
+                {invoke ? <span className="block truncate">{label}</span> : <T>Live preview</T>}
               </div>
               <div className="text-muted-foreground">
                 {window.desktopBridge?.windowAssistant ? (
-                  <span className="block truncate">{label}</span>
+                  <span className="block truncate">{gt`Each message shares a frame with ${{ model }}.`}</span>
                 ) : (
                   <T>Only frames you attach are shared.</T>
                 )}
@@ -159,7 +290,7 @@ export function DesktopWatch({
             </>
           )}
         </div>
-        {(phase === "live" || phase === "attaching") && (
+        {!invoke && (phase === "live" || phase === "attaching") && (
           <Button
             type="button"
             size="sm"
@@ -181,14 +312,26 @@ export function DesktopWatch({
           <XIcon />
         </Button>
       </div>
-      {window.desktopBridge?.windowAssistant && (phase === "live" || phase === "attaching") ? (
-        <WindowAssistantPanel
-          environmentId={environmentId}
-          video={video}
-          label={label}
-          invoke={window.desktopBridge.windowAssistant}
+      {status && (
+        <div className="mt-1 text-xs text-muted-foreground" role="status">
+          {status === "stale"
+            ? gt`Window changed or approval expired. Start again.`
+            : status === "running"
+              ? gt`Running step…`
+              : status === "manual"
+                ? gt`Window control unavailable. You can still ask about the image.`
+                : gt`Done`}
+        </div>
+      )}
+      {review && (
+        <WindowStepReview
+          key={review.frame.token}
+          step={review.step}
+          preview={review.frame.attachment.previewUrl}
+          approve={(point) => void approve(point)}
+          dismiss={() => dismiss()}
         />
-      ) : null}
+      )}
     </div>
   );
 }

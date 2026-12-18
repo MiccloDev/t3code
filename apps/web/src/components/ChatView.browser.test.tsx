@@ -1935,14 +1935,14 @@ it("deleting a side chat with its Delete button does not add it to Reopen Closed
   ).toEqual(["diff"]);
 });
 
-it("shares only requested window frames and stops watching when the draft changes", async () => {
+it("shares a window through the selected chat model only on send and reviews the matching step", async () => {
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.head.append(style);
   using _style = { [Symbol.dispose]: () => style.remove() };
   const a = threadWithHistory("watch-a", 1);
   const b = threadWithHistory("watch-b", 1);
-  using _environment = installFakeEnvironment([a, b]);
+  using _environment = installFakeEnvironment([a, b], { acceptCommands: true });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -1969,20 +1969,9 @@ it("shares only requested window frames and stops watching when the draft change
   const pending = Promise.withResolvers<MediaStream>();
   const assistant = vi.fn(
     async (request: WindowAssistantRequest): Promise<WindowAssistantResponse> => {
-      if (request.kind === "connect")
-        return { kind: "ready", session: "fixture", models: ["Local vision"], control: true };
-      if (request.kind === "analyze")
-        return {
-          kind: "step",
-          proposal: "first",
-          step: {
-            action: "click",
-            x: 600,
-            y: 400,
-            note: "Click Save to keep your changes.",
-            text: "",
-          },
-        };
+      if (request.kind === "connect") return { kind: "ready", session: "fixture", control: true };
+      if (request.kind === "propose")
+        return { kind: "step", proposal: "first", step: request.step };
       return { kind: "ok" };
     },
   );
@@ -1992,8 +1981,6 @@ it("shares only requested window frames and stops watching when the draft change
     .mockResolvedValueOnce(capture);
   const watch = page.getByRole("button", { name: "Watch a window" });
   const stop = page.getByRole("button", { name: "Stop preview" });
-  const attach = page.getByRole("button", { name: "Attach frame" });
-  const image = page.getByRole("img", { name: /^window-.*\.png$/ });
   await userEvent.click(watch);
   await userEvent.click(stop);
   pending.resolve(late);
@@ -2005,6 +1992,8 @@ it("shares only requested window frames and stops watching when the draft change
     onMenuAction: () => () => undefined,
     windowAssistant: assistant,
   });
+  await act(() => router.navigate({ to: `/${ENVIRONMENT_ID}/${b.id}` }));
+  await act(() => router.navigate({ to: `/${ENVIRONMENT_ID}/${a.id}` }));
   await userEvent.click(watch);
   ctx.fillStyle = "#27607e";
   ctx.fillRect(0, 0, 640, 360);
@@ -2013,14 +2002,31 @@ it("shares only requested window frames and stops watching when the draft change
   ctx.fillStyle = "#27607e";
   ctx.font = "26px sans-serif";
   ctx.fillText("Save", 290, 190);
-  await expect.element(attach).toBeVisible();
+  await expect.element(page.getByText(/Each message shares a frame/)).toBeVisible();
   expect(picker).toHaveBeenLastCalledWith(expect.objectContaining({ audio: false }));
-  expect(image.query()).toBeNull();
-  await userEvent.click(page.getByRole("button", { name: "Desktop assistant" }));
-  await userEvent.click(page.getByText("Control", { exact: true }));
-  const task = page.getByRole("textbox", { name: "Assistant task" });
-  await userEvent.fill(task, "Save my changes");
-  await userEvent.click(page.getByRole("button", { name: "Start", exact: true }));
+  expect(dispatchedCommands().some((c) => c.type === "message.dispatch")).toBe(false);
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("Save my changes{Enter}");
+  const sent = () => dispatchedCommands().find((c) => c.type === "message.dispatch");
+  await vi.waitFor(() => expect(Boolean(sent())).toBe(true), { timeout: 3500 });
+  expect(sent()?.text).toBe("Save my changes");
+  expect(sent()?.attachments?.[0]?.type).toBe("image");
+  expect(sent()?.modelSelection?.instanceId).toBe(a.modelSelection?.instanceId);
+  expect(sent()?.context?.windowFrame).toBeTruthy();
+  const token = sent()?.context?.windowFrame;
+  const respond = async (id: string, n: number) => {
+    const update = assistantItem(
+      a.id,
+      RunId.make("watch-a-run-0"),
+      "watch-answer-" + n,
+      n,
+      `Click Save to keep your changes.\n\n[t3-${id}]: #click-600-400`,
+    );
+    await act(() => emitThreadEvent(a.id, { type: "turn-item.updated", payload: update }));
+  };
+  await respond("bad-token", 2);
+  expect(assistant.mock.calls.some(([request]) => request.kind === "propose")).toBe(false);
+  await respond(token!, 3);
   const approve = page.getByRole("button", { name: "Approve step" });
   await expect.element(approve).toBeVisible();
   expect(assistant.mock.calls.some(([request]) => request.kind === "approve")).toBe(false);
@@ -2032,29 +2038,8 @@ it("shares only requested window frames and stops watching when the draft change
     proposal: "first",
     point: { x: expect.closeTo(500, -1), y: expect.closeTo(500, -1) },
   });
-  await userEvent.click(page.getByRole("button", { name: "Pause", exact: true }));
-  expect(assistant).toHaveBeenLastCalledWith({ kind: "pause", session: "fixture" });
-  await userEvent.click(page.getByRole("button", { name: "Start", exact: true }));
-  await expect.element(approve).toBeVisible();
-  const video = document.querySelector("video")!;
-  const frame = Promise.withResolvers<void>();
-  video.requestVideoFrameCallback(() => frame.resolve());
-  ctx.fillStyle = "black";
-  ctx.fillRect(0, 0, 640, 360);
-  await frame.promise;
-  await userEvent.click(approve);
-  await expect
-    .element(page.getByText("Window changed or approval expired. Start again."))
-    .toBeVisible();
-  expect(assistant.mock.calls.filter(([request]) => request.kind === "approve")).toHaveLength(1);
-  await userEvent.click(page.getByRole("button", { name: "Previous frame" }));
-  await expect.element(page.getByRole("button", { name: "Next frame" })).toBeEnabled();
-  await expect.element(approve).not.toBeInTheDocument();
-  await userEvent.click(attach);
-  await expect.element(image).toBeVisible();
   await router.navigate({ to: `/${ENVIRONMENT_ID}/${b.id}` });
   await expect.element(stop).not.toBeInTheDocument();
-  await expect.element(image).not.toBeInTheDocument();
   expect(capture.getVideoTracks()[0]?.readyState).toBe("ended");
   expect(assistant).toHaveBeenLastCalledWith({ kind: "disconnect", session: "fixture" });
 });
