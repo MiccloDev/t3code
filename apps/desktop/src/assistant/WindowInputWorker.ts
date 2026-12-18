@@ -54,7 +54,7 @@ async function start() {
   const valid = () =>
     hwnd !== 0n && pid !== 0 && api.getWindowThreadAndProcessId(hwnd).processId === pid;
   function locate({ step, width, height }: TargetStep) {
-    if (!valid() || api.getForegroundWindow() !== hwnd) return;
+    if (!valid()) return;
     const rect = Buffer.alloc(16);
     const ok = load({
       library: "assistant-dwm",
@@ -104,12 +104,16 @@ async function start() {
     );
   }
 
+  function locateForInput(target: TargetStep) {
+    return api.getForegroundWindow() === hwnd ? locate(target) : undefined;
+  }
+
   async function execute(target: TargetStep) {
     if (!valid()) throw new Error("Window closed");
     const handle = Buffer.alloc(8);
     handle.writeBigUInt64LE(hwnd);
     if (!activateWindowsForegroundWithApi(handle, api)) throw new Error("Focus denied");
-    const point = locate(target);
+    const point = locateForInput(target);
     if (!point || [1, 2, 4, 16, 17, 18, 27, 91, 92].some(api.isKeyDown))
       throw new Error("Input interrupted");
     const { x, y } = point;
@@ -118,7 +122,7 @@ async function start() {
     if (action === "type") {
       const current = revision;
       for (const character of text) {
-        if (current !== revision || !locate(target) || api.isKeyDown(27))
+        if (current !== revision || !locateForInput(target) || api.isKeyDown(27))
           throw new Error("Typing interrupted");
         await input.typeText(character);
       }
@@ -149,7 +153,8 @@ async function start() {
       case "mark": {
         let last = "";
         const update = () => {
-          const p = locate(request.target);
+          const point = locate(request.target);
+          const p = point && ownsPoint(point.x, point.y) ? point : undefined;
           const key = p ? `${p.x},${p.y}` : "hidden";
           if (last === key) return;
           last = key;

@@ -22,7 +22,9 @@ In desktop chat, choose a model that accepts images. Select **Watch a window** b
 
 While the preview is on, each normal chat message includes a fresh screenshot of the selected window. The image goes to your selected provider and stays in chat like other attachments. Review the window for private content before sending. No window audio is captured. The browser version lets you add a still image manually with **Attach frame**.
 
-On Windows, the model can point to a control or propose a single action when you ask it to do something. Bring the shared window to the front to see the pointer. Check the target in the preview and click the image to correct it if needed. Choose **Approve step** or **Reject**. To request typing, quote the exact text, such as `Type "Project notes"`. Send another message to share the result or request the next step.
+On Windows, the model can point to a control or propose a single action when you ask it to do something. Keep the shared window visible beside T3 to see the blue pointer. If another window covers the target, uncover it within 30 seconds to see the pointer.
+
+For a proposed action, check the target in the preview and click the image to correct it if needed. Choose **Approve step** or **Reject**. To request typing, quote the exact text, such as `Type "Project notes"`. Send another message to share the result or request the next step.
 
 Select **Stop preview** or switch chats to stop sharing. On Windows with control available you can also press **Esc** twice quickly. Stopping leaves earlier screenshots in the conversation.
 
