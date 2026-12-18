@@ -22,9 +22,9 @@ In desktop chat, choose a model that accepts images. Select **Watch a window** b
 
 While the preview is on, each normal chat message includes a fresh screenshot of the selected window. The image goes to your selected provider and stays in chat like other attachments. Review the window for private content before sending. No window audio is captured. The browser version lets you add a still image manually with **Attach frame**.
 
-On Windows, the model can point to a control or propose a single action when you ask it to do something. Keep the shared window visible beside T3 to see the blue pointer. If another window covers the target, uncover it within 30 seconds to see the pointer.
+On Windows, the model can point to a control or propose a sequence of actions when you ask it to do something. Keep the shared window visible beside T3 to see the blue pointer. If another window covers the target, uncover it within 30 seconds to see the pointer.
 
-For a proposed action, check the target in the preview and click the image to correct it if needed. Choose **Approve step** or **Reject**. To request typing, quote the exact text, such as `Type "Project notes"`. Send another message to share the result or request the next step.
+Review the numbered steps before choosing **Approve all steps**. For example, one approval can run **2 → + → 2 → =** in Calculator. Select a step and click the preview to correct its target. For a single action, choose **Approve step**. Choose **Reject** to cancel the whole proposal. To request typing, quote the exact text, such as `Type "Project notes"`. T3 runs up to 16 reviewed actions in the same window. Press **Esc** to interrupt. If the window loses focus or a target is covered, check what already ran before asking to continue. Send another message when the next action depends on a new screen.
 
 Select **Stop preview** or switch chats to stop sharing. On Windows with control available you can also press **Esc** twice quickly. Stopping leaves earlier screenshots in the conversation.
 

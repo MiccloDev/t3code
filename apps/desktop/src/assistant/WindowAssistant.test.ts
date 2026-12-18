@@ -17,7 +17,7 @@ const source = { id: "window:42:1", name: "Document" } as DesktopCapturerSource;
 const connect = { kind: "connect", label: source.name } as const;
 const task = {
   kind: "propose",
-  step: click,
+  steps: [click],
   goal: "Save",
   width: 640,
   height: 360,
@@ -59,7 +59,7 @@ describe("window assistant", () => {
       kind: "approve",
       session,
       proposal: response.proposal,
-      point: { x: 500, y: 500 },
+      points: [{ x: 500, y: 500 }],
     } as const;
     expect((await handleAssistant(owner, { ...action, session: "wrong" })).kind).toBe("stale");
     expect((await handleAssistant(owner, action)).kind).toBe("ok");
@@ -67,7 +67,7 @@ describe("window assistant", () => {
     expect(control.run).toHaveBeenCalledExactlyOnceWith({
       width: 640,
       height: 360,
-      step: { ...click, ...action.point },
+      steps: [{ ...click, ...action.points[0] }],
     });
   });
   it.each(["blocked", "failed"] as const)(
@@ -114,12 +114,35 @@ describe("window assistant", () => {
     selectWindow(owner, source, "win32");
     expect((await handleAssistant(owner, { ...task, session })).kind).toBe("stale");
   });
+  it("binds the full sequence to one approval and refuses mixed or unrequested actions", async () => {
+    const session = await start();
+    const steps = [click, { ...click, x: 300 }, click, { ...click, x: 900 }];
+    const plan = { ...task, session, steps, goal: "Do 2+2." };
+    for (const invalid of [
+      { ...plan, goal: "Show me how" },
+      { ...plan, steps: [click, { ...click, action: "point" as const }] },
+      { ...plan, steps: [click, { ...click, action: "type" as const, text: "hello" }] },
+      { ...plan, steps: Array.from({ length: 17 }, () => click) },
+    ])
+      expect((await handleAssistant(owner, invalid)).kind).toBe("invalid");
+    const response = await handleAssistant(owner, plan);
+    if (response.kind !== "step" || !response.proposal) throw new Error("No sequence");
+    expect(response.steps).toEqual(steps);
+    expect(control.run).not.toHaveBeenCalled();
+    const approve = { kind: "approve", session, proposal: response.proposal } as const;
+    expect((await handleAssistant(owner, { ...approve, points: [{ x: 5, y: 5 }] })).kind).toBe(
+      "invalid",
+    );
+    expect((await handleAssistant(owner, approve)).kind).toBe("ok");
+    expect((await handleAssistant(owner, approve)).kind).toBe("stale");
+    expect(control.run).toHaveBeenCalledExactlyOnceWith({ steps, width: 640, height: 360 });
+  });
   it("only permits typing exact quoted text", async () => {
     const session = await start();
     const request = {
       ...task,
       session,
-      step: { ...click, action: "type", text: "hello" },
+      steps: [{ ...click, action: "type", text: "hello" }],
     } as const;
     expect((await handleAssistant(owner, request)).kind).toBe("invalid");
     expect((await handleAssistant(owner, { ...request, goal: 'Type "hello"' })).kind).toBe("step");

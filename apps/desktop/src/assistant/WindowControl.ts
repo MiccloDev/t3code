@@ -3,7 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import { BrowserWindow, screen } from "electron";
 import { loadWindowsForegroundApi } from "../electron/WindowsForeground.ts";
-import type { InputReply, InputRequest, TargetStep } from "./WindowInputWorker.ts";
+import type { InputReply, InputRequest, TargetPlan, TargetStep } from "./WindowInputWorker.ts";
 
 const markerSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
 <g fill="none" stroke-linecap="round" stroke-linejoin="round">
@@ -50,7 +50,10 @@ export function bindControl(id: string, interrupt: () => void) {
   const invoke = (request: InputRequest) =>
     new Promise<Outcome>((resolve) => {
       if (stopped || finish) return resolve("failed");
-      const deadline = setTimeout(close, 4500);
+      const deadline = setTimeout(
+        close,
+        request.kind === "run" ? 4500 + request.target.steps.length * 250 : 4500,
+      );
       finish = (value) => {
         clearTimeout(deadline);
         finish = undefined;
@@ -112,7 +115,7 @@ export function bindControl(id: string, interrupt: () => void) {
       marking = true;
       send({ kind: "mark", target });
     },
-    async run(target: TargetStep): Promise<Outcome> {
+    async run(target: TargetPlan): Promise<Outcome> {
       clear();
       // The user clicked Approve in Electron. Its background worker has no foreground rights.
       const api = await loadWindowsForegroundApi();

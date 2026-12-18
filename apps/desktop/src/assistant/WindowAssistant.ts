@@ -1,20 +1,20 @@
 // @effect-diagnostics globalTimers:off globalDate:off cryptoRandomUUID:off -- Native callbacks issue single-use IDs and expire them even while the renderer is suspended.
 import type { BrowserWindow, DesktopCapturerSource } from "electron";
 import {
-  windowIntent,
+  validWindowSteps,
   type WindowAssistantRequest,
   type WindowAssistantResponse,
 } from "@t3tools/contracts";
 import { WINDOW_ASSISTANT_STOP_CHANNEL } from "../ipc/channels.ts";
 import { bindControl } from "./WindowControl.ts";
-import type { TargetStep } from "./WindowInputWorker.ts";
+import type { TargetPlan } from "./WindowInputWorker.ts";
 
 type Session = {
   key: string;
   label: string;
   handle: string | undefined;
   control?: ReturnType<typeof bindControl>;
-  proposal?: { key: string; target: TargetStep; expires: number };
+  proposal?: { key: string; target: TargetPlan; expires: number };
   expiry?: ReturnType<typeof setTimeout>;
   busy: boolean;
   cleanup?: () => void;
@@ -101,11 +101,20 @@ export async function handleAssistant(
     const pending = s.proposal;
     if (!s.control || !pending || pending.key !== request.proposal || pending.expires <= Date.now())
       return { kind: "stale" };
+    const { points } = request;
+    if (points && points.length !== pending.target.steps.length) return { kind: "invalid" };
     delete s.proposal;
     clearTimeout(s.expiry);
     s.busy = true;
-    const target = request.point
-      ? { ...pending.target, step: { ...pending.target.step, ...request.point } }
+    const target = points
+      ? {
+          ...pending.target,
+          steps: pending.target.steps.map((step, i) => ({
+            ...step,
+            x: points[i]!.x,
+            y: points[i]!.y,
+          })),
+        }
       : pending.target;
     const outcome = await s.control.run(target).catch(() => "failed" as const);
     s.busy = false;
@@ -114,30 +123,18 @@ export async function handleAssistant(
   if (request.kind !== "propose" || !s.control || request.width <= 0 || request.height <= 0)
     return { kind: "unavailable" };
   pause(s);
-  const { step } = request;
-  const intent = windowIntent(request.goal);
-  if (
-    !request.goal.trim() ||
-    intent === "observe" ||
-    (intent === "guide" && step.action !== "point")
-  )
-    return { kind: "invalid" };
-  if (
-    step.action === "type" &&
-    (!step.text.trim() ||
-      /[\p{Cc}\p{Cf}]/u.test(step.text) ||
-      /["“]([^"”]+)["”]/u.exec(request.goal)?.[1] !== step.text)
-  )
-    return { kind: "invalid" };
-  const target = { step, width: request.width, height: request.height };
-  if (["point", "click", "doubleClick", "scrollUp", "scrollDown"].includes(step.action))
-    s.control?.mark(target);
-  if (!["wait", "done", "point"].includes(step.action) && s.control) {
+  const { steps, goal, width, height } = request;
+  const first = steps[0];
+  if (!first || !goal.trim() || !validWindowSteps(goal, steps)) return { kind: "invalid" };
+  const target = { steps, width, height };
+  if (["point", "click", "doubleClick", "scrollUp", "scrollDown"].includes(first.action))
+    s.control.mark({ step: first, width, height });
+  if (first.action !== "point") {
     s.proposal = { key: crypto.randomUUID(), target, expires: Date.now() + 30000 };
   }
   s.expiry = setTimeout(() => {
     delete s.proposal;
     s.control?.clear();
   }, 30000);
-  return { kind: "step", step, proposal: s.proposal?.key ?? null };
+  return { kind: "step", steps, proposal: s.proposal?.key ?? null };
 }

@@ -1,10 +1,10 @@
 import { T, useGT } from "gt-react";
-import type { ScopedThreadRef, WindowStep } from "@t3tools/contracts";
+import type { ScopedThreadRef, WindowPoint, WindowStep } from "@t3tools/contracts";
 import { useTimelineVisibleTurnItems } from "~/state/entities";
 import {
   captureWindow,
   matchesWindow,
-  readWindowStep,
+  readWindowSteps,
   type SharedFrame,
 } from "./windowAssistantSession";
 import { WindowStepReview } from "./WindowAssistantPanel";
@@ -72,7 +72,7 @@ export function DesktopWatch({
   const reply = latest?.type === "assistant_message" && !latest.streaming ? latest.text : undefined;
   const [review, setReview] = useState<{
     frame: SharedFrame;
-    step: WindowStep;
+    steps: readonly WindowStep[];
     proposal: string | null;
   }>();
   const [status, setStatus] = useState<
@@ -119,47 +119,49 @@ export function DesktopWatch({
     };
   }, [stop, release]);
 
-  const propose = useStableCallback((frame: SharedFrame, step: WindowStep, retry = false) => {
-    const connection = native.current;
-    if (!connection?.control || !invoke) return;
-    if (!frame.goal.trim()) return setStatus("instruction");
-    if (!video.current || !matchesWindow(video.current, frame)) return dismiss(true);
-    const controller = session.current;
-    void invoke({
-      kind: "propose",
-      session: connection.session,
-      goal: frame.goal.slice(0, 20000),
-      step,
-      width: frame.width,
-      height: frame.height,
-    })
-      .catch(() => null)
-      .then((result) => {
-        if (
-          !controller ||
-          controller.signal.aborted ||
-          pending.current ||
-          native.current !== connection
-        )
-          return;
-        if (result?.kind !== "step") return dismiss(true);
-        setStatus(retry ? "blocked" : undefined);
-        setReview({ frame, step: result.step, proposal: result.proposal });
-        expiry.current = setTimeout(() => dismiss(!!result.proposal), 30000);
-      });
-  });
+  const propose = useStableCallback(
+    (frame: SharedFrame, steps: readonly WindowStep[], retry = false) => {
+      const connection = native.current;
+      if (!connection?.control || !invoke) return;
+      if (!frame.goal.trim()) return setStatus("instruction");
+      if (!video.current || !matchesWindow(video.current, frame)) return dismiss(true);
+      const controller = session.current;
+      void invoke({
+        kind: "propose",
+        session: connection.session,
+        goal: frame.goal.slice(0, 20000),
+        steps,
+        width: frame.width,
+        height: frame.height,
+      })
+        .catch(() => null)
+        .then((result) => {
+          if (
+            !controller ||
+            controller.signal.aborted ||
+            pending.current ||
+            native.current !== connection
+          )
+            return;
+          if (result?.kind !== "step") return dismiss(true);
+          setStatus(retry ? "blocked" : undefined);
+          setReview({ frame, steps: result.steps, proposal: result.proposal });
+          expiry.current = setTimeout(() => dismiss(!!result.proposal), 30000);
+        });
+    },
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Only a completed chat reply for this particular capture can request a native marker or approval.
   useLayoutEffect(() => {
     const frame = pending.current;
     if (!frame || !reply) return;
-    const step = readWindowStep(reply, frame);
-    if (!step) return;
+    const steps = readWindowSteps(reply, frame);
+    if (!steps) return;
     pending.current = null;
-    propose(frame, step);
+    propose(frame, steps);
   }, [reply, propose]);
 
-  function refreshReview(previous: SharedFrame, step: WindowStep) {
+  function refreshReview(previous: SharedFrame, steps: readonly WindowStep[]) {
     if (!video.current) return dismiss(true);
     let frame: SharedFrame | null;
     try {
@@ -169,29 +171,31 @@ export function DesktopWatch({
     }
     if (!frame || frame.width !== previous.width || frame.height !== previous.height)
       return dismiss(true);
-    propose(frame, step, true);
+    propose(frame, steps, true);
   }
 
-  async function approve(point?: { x: number; y: number }) {
+  async function approve(points?: readonly WindowPoint[]) {
     const connection = native.current;
     if (!review?.proposal || !connection || !invoke) return;
     clearTimeout(expiry.current);
     setReview(undefined);
     setStatus("running");
+    const steps = points
+      ? review.steps.map((step, i) => ({ ...step, ...points[i] }))
+      : review.steps;
     if (!video.current || !matchesWindow(video.current, review.frame)) {
-      if (review.step.action !== "click" && review.step.action !== "doubleClick")
+      if (!steps.every((s) => s.action === "click" || s.action === "doubleClick"))
         return dismiss(true);
-      return refreshReview(review.frame, { ...review.step, ...point });
+      return refreshReview(review.frame, steps);
     }
     const result = await invoke({
       kind: "approve",
       session: connection.session,
       proposal: review.proposal,
-      ...(point ? { point } : {}),
+      ...(points ? { points } : {}),
     }).catch(() => null);
     if (native.current !== connection) return;
-    if (result?.kind === "blocked")
-      return refreshReview(review.frame, { ...review.step, ...point });
+    if (result?.kind === "blocked") return refreshReview(review.frame, steps);
     setStatus(result?.kind === "ok" ? "ok" : result?.kind === "stale" ? "stale" : "failed");
   }
 
@@ -361,9 +365,9 @@ export function DesktopWatch({
       {review && (
         <WindowStepReview
           key={review.frame.token}
-          step={review.step}
+          steps={review.steps}
           preview={review.frame.attachment.previewUrl}
-          approve={(point) => void approve(point)}
+          approve={(points) => void approve(points)}
           dismiss={() => dismiss()}
         />
       )}

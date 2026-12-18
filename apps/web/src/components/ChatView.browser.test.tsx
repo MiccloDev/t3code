@@ -1935,7 +1935,14 @@ it("deleting a side chat with its Delete button does not add it to Reopen Closed
   ).toEqual(["diff"]);
 });
 
-it("shares a window through the selected chat model only on send and reviews the matching step", async () => {
+it("shares a window through the selected chat model and retries a blocked step", async () => {
+  await reviewWindow(false);
+});
+it("shares a window and reviews four calculator clicks with one approval", async () => {
+  await reviewWindow(true);
+});
+
+async function reviewWindow(multiple: boolean) {
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.head.append(style);
@@ -1975,9 +1982,10 @@ it("shares a window through the selected chat model only on send and reviews the
         return {
           kind: "step",
           proposal: ++proposals === 1 ? "first" : "retry",
-          step: request.step,
+          steps: request.steps,
         };
-      if (request.kind === "approve" && request.proposal === "first") return { kind: "blocked" };
+      if (!multiple && request.kind === "approve" && request.proposal === "first")
+        return { kind: "blocked" };
       return { kind: "ok" };
     },
   );
@@ -2008,14 +2016,24 @@ it("shares a window through the selected chat model only on send and reviews the
   ctx.fillStyle = "#27607e";
   ctx.font = "26px sans-serif";
   ctx.fillText("Save", 290, 190);
+  if (multiple) {
+    ctx.fillRect(0, 0, 640, 360);
+    for (const [i, label] of ["2", "+", "="].entries()) {
+      ctx.fillStyle = "white";
+      ctx.fillRect(100 + 160 * i, 130, 120, 100);
+      ctx.fillStyle = "#27607e";
+      ctx.fillText(label, 150 + 160 * i, 190);
+    }
+  }
   await expect.element(page.getByText(/Each message shares a frame/)).toBeVisible();
   expect(picker).toHaveBeenLastCalledWith(expect.objectContaining({ audio: false }));
   expect(dispatchedCommands().some((c) => c.type === "message.dispatch")).toBe(false);
   await userEvent.click(page.getByTestId("composer-editor"));
-  await userEvent.keyboard("Save my changes{Enter}");
+  const goal = multiple ? "Do 2+2." : "Save my changes";
+  await userEvent.keyboard(goal + "{Enter}");
   const sent = () => dispatchedCommands().find((c) => c.type === "message.dispatch");
   await vi.waitFor(() => expect(Boolean(sent())).toBe(true), { timeout: 3500 });
-  expect(sent()?.text).toBe("Save my changes");
+  expect(sent()?.text).toBe(goal);
   expect(sent()?.attachments?.[0]?.type).toBe("image");
   expect(sent()?.modelSelection?.instanceId).toBe(a.modelSelection?.instanceId);
   expect(sent()?.context?.windowFrame).toBeTruthy();
@@ -2026,45 +2044,68 @@ it("shares a window through the selected chat model only on send and reviews the
       RunId.make("watch-a-run-0"),
       "watch-answer-" + n,
       n,
-      `Click Save to keep your changes.\n\n[t3-${id}]: #click-600-400`,
+      multiple
+        ? "Enter 2 + 2 =.\n\n[t3-" +
+            id +
+            "]: #click-250-500_click-500-500_click-250-500_click-750-500"
+        : `Click Save to keep your changes.\n\n[t3-${id}]: #click-600-400`,
     );
     await act(() => emitThreadEvent(a.id, { type: "turn-item.updated", payload: update }));
   };
   await respond("bad-token", 2);
   expect(assistant.mock.calls.some(([request]) => request.kind === "propose")).toBe(false);
   await respond(token!, 3);
-  const approve = page.getByRole("button", { name: "Approve step" });
-  await expect.element(approve).toBeVisible();
-  expect(assistant.mock.calls.some(([request]) => request.kind === "approve")).toBe(false);
-  await userEvent.click(page.getByRole("button", { name: "Adjust target" }));
-  await userEvent.click(approve);
-  expect(assistant).toHaveBeenCalledWith({
-    kind: "approve",
-    session: "fixture",
-    proposal: "first",
-    point: { x: expect.closeTo(500, -1), y: expect.closeTo(500, -1) },
-  });
-  await expect.element(page.getByText(/No input sent/)).toBeVisible();
-  await expect.element(approve).toBeVisible();
-  expect(assistant.mock.calls.filter(([request]) => request.kind === "approve")).toHaveLength(1);
-  expect(assistant).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      kind: "propose",
-      step: expect.objectContaining({ x: expect.closeTo(500, -1), y: expect.closeTo(500, -1) }),
-    }),
-  );
-  await userEvent.click(approve);
-  await expect.element(approve).not.toBeInTheDocument();
-  expect(assistant).toHaveBeenLastCalledWith({
-    kind: "approve",
-    session: "fixture",
-    proposal: "retry",
-  });
+  if (multiple) {
+    const all = page.getByRole("button", { name: "Approve all steps" });
+    await expect.element(all).toBeVisible();
+    expect(assistant.mock.calls.some(([request]) => request.kind === "approve")).toBe(false);
+    expect(assistant).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: "propose",
+        steps: [250, 500, 250, 750].map((x) =>
+          expect.objectContaining({ action: "click", x, y: 500 }),
+        ),
+      }),
+    );
+    await userEvent.click(all);
+    await expect.element(all).not.toBeInTheDocument();
+    expect(assistant.mock.calls.filter(([request]) => request.kind === "approve")).toHaveLength(1);
+  } else {
+    const approve = page.getByRole("button", { name: "Approve step" });
+    await expect.element(approve).toBeVisible();
+    expect(assistant.mock.calls.some(([request]) => request.kind === "approve")).toBe(false);
+    await userEvent.click(page.getByRole("button", { name: "Adjust target" }));
+    await userEvent.click(approve);
+    expect(assistant).toHaveBeenCalledWith({
+      kind: "approve",
+      session: "fixture",
+      proposal: "first",
+      points: [{ x: expect.closeTo(500, -1), y: expect.closeTo(500, -1) }],
+    });
+    await expect.element(page.getByText(/No input sent/)).toBeVisible();
+    await expect.element(approve).toBeVisible();
+    expect(assistant.mock.calls.filter(([request]) => request.kind === "approve")).toHaveLength(1);
+    expect(assistant).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: "propose",
+        steps: [
+          expect.objectContaining({ x: expect.closeTo(500, -1), y: expect.closeTo(500, -1) }),
+        ],
+      }),
+    );
+    await userEvent.click(approve);
+    await expect.element(approve).not.toBeInTheDocument();
+    expect(assistant).toHaveBeenLastCalledWith({
+      kind: "approve",
+      session: "fixture",
+      proposal: "retry",
+    });
+  }
   await router.navigate({ to: `/${ENVIRONMENT_ID}/${b.id}` });
   await expect.element(stop).not.toBeInTheDocument();
   expect(capture.getVideoTracks()[0]?.readyState).toBe("ended");
   expect(assistant).toHaveBeenLastCalledWith({ kind: "disconnect", session: "fixture" });
-});
+}
 
 it("keeps Caveman per chat and dispatches the chosen style without editing the message", async () => {
   const style = document.createElement("style");

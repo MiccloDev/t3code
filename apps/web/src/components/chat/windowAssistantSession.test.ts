@@ -1,8 +1,30 @@
 import { expect, it } from "vite-plus/test";
-import { readWindowStep } from "./windowAssistantSession";
+import { readWindowSteps } from "./windowAssistantSession";
 import { changedFrame } from "./windowFrames";
 
 const frame = { token: "abcdef123456", goal: 'Type "hello"' };
+const readWindowStep = (reply: string, input: typeof frame) =>
+  readWindowSteps(reply, input)?.[0] ?? null;
+it("reads the complete calculation in order and rejects invalid sequences as a whole", () => {
+  const parse = (body: string, goal = "Do 2+2.") =>
+    readWindowSteps(`I propose 2 + 2 =.\n\n[t3-${frame.token}]: #${body}`, { ...frame, goal });
+  const plan = "click-261-833_click-603-833_click-261-833_click-603-943";
+  expect(parse(plan)?.map(({ x, y }) => [x, y])).toEqual([
+    [261, 833],
+    [603, 833],
+    [261, 833],
+    [603, 943],
+  ]);
+  expect(parse(plan, "Show me how to add")).toBeNull();
+  expect(parse(plan, "What is this?")).toBeNull();
+  for (const invalid of [
+    "click-2-3_bad",
+    "click-2-3_point-3-4",
+    "click-2-3_click-1001-5",
+    Array(17).fill("click-1-1").join("_"),
+  ])
+    expect(parse(invalid)).toBeNull();
+});
 const read = (action: string) =>
   readWindowStep(`Review this step.\n\n[t3-${frame.token}]: #${action}`, frame);
 it("only interprets a final marker for the last shared frame", () => {

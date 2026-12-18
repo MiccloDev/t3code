@@ -5,9 +5,11 @@ import { loadWindowsForegroundApi } from "../electron/WindowsForeground.ts";
 import type { WindowStep } from "@t3tools/contracts";
 
 export type TargetStep = { step: WindowStep; width: number; height: number };
+export type TargetPlan = { steps: readonly WindowStep[]; width: number; height: number };
 export type InputRequest =
   | { kind: "bind"; id: string }
-  | { kind: "mark" | "run"; target: TargetStep }
+  | { kind: "mark"; target: TargetStep }
+  | { kind: "run"; target: TargetPlan }
   | { kind: "clear" };
 export type InputReply =
   | { kind: "ready"; pid: number }
@@ -40,8 +42,8 @@ async function start() {
     const down = api.isKeyDown(27);
     if (down && !held) {
       const now = Date.now();
+      revision++;
       if (now - lastEscape < 850) {
-        revision++;
         reply({ kind: "interrupt" });
       }
       lastEscape = now;
@@ -106,13 +108,27 @@ async function start() {
     return api.getForegroundWindow() === hwnd ? locate(target) : undefined;
   }
 
-  async function execute(target: TargetStep) {
+  async function execute({
+    steps,
+    width,
+    height,
+  }: TargetPlan): Promise<"blocked" | "failed" | "complete"> {
     const current = revision;
     // Windows can finish activating the other process after SetForegroundWindow returns.
     for (let i = 0; i < 20 && api.getForegroundWindow() !== hwnd; i++) {
       if (current !== revision || !valid() || api.isKeyDown(27)) return "blocked";
       await new Promise<void>((resolve) => setTimeout(resolve, 20));
     }
+    for (const [index, step] of steps.entries()) {
+      if (index > 0) await new Promise<void>((resolve) => setTimeout(resolve, 140));
+      const result = await executeStep({ step, width, height }, current);
+      // Only a zero-input failure may offer the entire plan again.
+      if (result === "blocked") return index === 0 ? "blocked" : "failed";
+    }
+    return "complete";
+  }
+
+  async function executeStep(target: TargetStep, current: number) {
     const point = locateForInput(target);
     if (current !== revision || !point || [1, 2, 4, 16, 17, 18, 27, 91, 92].some(api.isKeyDown))
       return "blocked";
@@ -127,7 +143,8 @@ async function start() {
       }
       return;
     }
-    if (action === "tab" || action === "enter" || action === "escape") return input.press(action);
+    if (action === "tab" || action === "enter" || action === "escape")
+      return input.press(action === "tab" ? "Tab" : action === "enter" ? "Enter" : "Escape");
     if (!ownsPoint(x, y)) return "blocked";
     if (action === "click") return input.click([x, y]);
     if (action === "doubleClick") return input.doubleClick([x, y]);
@@ -165,7 +182,7 @@ async function start() {
       }
       case "run":
         void execute(request.target).then(
-          (result) => reply({ kind: result === "blocked" ? "blocked" : "complete" }),
+          (kind) => reply({ kind }),
           () => reply({ kind: "failed" }),
         );
         break;

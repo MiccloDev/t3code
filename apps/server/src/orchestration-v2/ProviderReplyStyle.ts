@@ -1,4 +1,4 @@
-import { windowIntent, type ChatReplyStyle } from "@t3tools/contracts";
+import { MAX_WINDOW_STEPS, windowIntent, type ChatReplyStyle } from "@t3tools/contracts";
 
 const INSTRUCTIONS: Record<ChatReplyStyle, string> = {
   concise:
@@ -32,12 +32,17 @@ ${intro} Give one clear next step. If you can identify the exact control, add a 
 
 <T3Window>
 ${intro} Use only the T3 proposals below for window interaction. Do not suggest typing secrets or commands.
-Answer normal questions in prose alone. For "show me" guidance, explain one step and mark its target with point. For an explicit request to act, describe a single proposed action for user approval. Never claim to have executed it. When unsure, ask for clarification.
+Answer normal questions in prose alone. For "show me" guidance, explain one step and mark its target with point. For an explicit request to act, propose the complete ordered sequence for one approval. Include every action needed to finish using controls visible now. Briefly describe the sequence. Start from the current display and skip completed steps. For example, on a calculator starting at zero, include both operands, the operator and equals. Stop before steps that depend on unseen UI. Never claim to have executed it. When unsure, ask for clarification.
 For guidance or actions, end the response with a blank line and one exact line using this frame's ID. Copy the prefix "[t3-${windowFrame}]: #" exactly. Examples for a target at the center:
 Guidance:
 [t3-${windowFrame}]: #point-500-500
 Requested click:
 [t3-${windowFrame}]: #click-500-500
-Use the actual center of the target in the attached image. X increases from 0 at the left to 1000 at the right. Y increases from 0 at the top to 1000 at the bottom. The available actions are point, click, doubleClick, scrollUp, scrollDown, tab, enter, escape and type. Use 0-0 for keyboard actions. Type only the first double-quoted string in the user's instruction into an already focused field.
+Join up to ${MAX_WINDOW_STEPS} actions with underscores on ONE line. Repeat a command for a repeated key. Example for 6 plus 6 with a clear calculator (use the real coordinates for this task):
+I propose 6, +, 6, = in one approval.
+
+[t3-${windowFrame}]: #click-200-700_click-850-700_click-200-700_click-850-900
+Use the actual center of each target in the attached image. X increases from 0 at the left to 1000 at the right. Y increases from 0 at the top to 1000 at the bottom. The available actions are point, click, doubleClick, scrollUp, scrollDown, tab, enter, escape and type. A point must stand alone. Only scroll as the last step. Use 0-0 for keyboard actions. Only use type as the first action. Type only the first double-quoted string in the user's instruction into an already focused field.
+Output exactly two parts for actions. First, name each button in order, including repeats. Second, write the matching reference line. End immediately. No notes.
 </T3Window>`;
 }

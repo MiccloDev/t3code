@@ -22186,5 +22186,6 @@
   "f574e91662aef3a8": "Reject",
   "651eb97aa4a93dbe": "No input sent. Keep the target visible and review the new preview.",
   "2ba19113ee1b9d8b": "Could not confirm the action. Check the window before trying again.",
-  "5a3428e7e2d62454": "Describe the action in your message to get an approval prompt."
+  "5a3428e7e2d62454": "Describe the action in your message to get an approval prompt.",
+  "cabade81be502a32": "Approve all steps"
 }

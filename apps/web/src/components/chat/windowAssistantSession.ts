@@ -1,5 +1,7 @@
 import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  MAX_WINDOW_STEPS,
+  validWindowSteps,
   windowIntent,
   type WindowStep,
 } from "@t3tools/contracts";
@@ -49,16 +51,29 @@ export function matchesWindow(video: HTMLVideoElement, frame: SharedFrame) {
   );
 }
 
-export function readWindowStep(
+export function readWindowSteps(
   reply: string,
   frame: Pick<SharedFrame, "token" | "goal">,
-): WindowStep | null {
+): readonly WindowStep[] | null {
   const line = reply.trimEnd().split("\n").at(-1);
-  if (!line?.startsWith(`[t3-${frame.token}]:`)) return null;
-  const match = /^\[t3-[0-9a-f]{12}\]:\s*#([a-zA-Z]+)-(\d{1,4})-(\d{1,4})$/.exec(line);
+  const prefix = "[t3-" + frame.token + "]:";
+  if (!line?.startsWith(prefix)) return null;
+  const body = line.slice(prefix.length).trimStart();
+  if (!body.startsWith("#") || body.length > MAX_WINDOW_STEPS * 24) return null;
+  const steps: WindowStep[] = [];
+  for (const command of body.slice(1).split("_")) {
+    const step = parseStep(command, frame.goal);
+    if (!step) return null;
+    steps.push(step);
+  }
+  return validWindowSteps(frame.goal, steps) ? steps : null;
+}
+
+function parseStep(command: string, goal: string): WindowStep | null {
+  const match = /^([a-zA-Z]+)-(\d{1,4})-(\d{1,4})$/.exec(command);
   if (!match) return null;
   const [, requested, x, y] = match;
-  const intent = windowIntent(frame.goal);
+  const intent = windowIntent(goal);
   if (intent === "observe") return null;
   const action =
     intent === "guide" && (requested === "click" || requested === "doubleClick")
@@ -76,7 +91,7 @@ export function readWindowStep(
     case "tab":
     case "escape":
     case "type": {
-      const text = action === "type" ? /["“]([^"”]+)["”]/u.exec(frame.goal)?.[1] : "";
+      const text = action === "type" ? /["“]([^"”]+)["”]/u.exec(goal)?.[1] : "";
       if (text === undefined || text.length > 160 || /[\p{Cc}\p{Cf}]/u.test(text)) return null;
       return { action, text, x: Number(x), y: Number(y), note: "" };
     }

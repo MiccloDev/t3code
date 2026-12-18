@@ -777,7 +777,7 @@ function makeLocalCommandHarness(input: {
     nodeId: rootNodeId,
     role: "user",
     text: input.text,
-    ...(input.replyStyle === undefined
+    ...(input.replyStyle === undefined && input.windowFrame === undefined
       ? {}
       : {
           context: {
@@ -4045,5 +4045,21 @@ effectIt.effect.each([
     expect(text).toContain("window-af043f315b23.jpg");
     expect(text).toContain("No action or pointer.");
     expect(text).toContain(expected);
+  }),
+);
+
+effectIt.effect("requests one complete window sequence for a calculation", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Do 2+2.",
+      windowFrame: "af043f315b23",
+      sideChat: { contextRun: "delivered" },
+    });
+    yield* harness.start;
+    const text = harness.startTurn.mock.calls[0]?.[0].message.text;
+    expect(text).toContain("complete ordered sequence for one approval");
+    expect(text).toContain(
+      "[t3-af043f315b23]: #click-200-700_click-850-700_click-200-700_click-850-900",
+    );
   }),
 );
