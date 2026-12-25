@@ -12,11 +12,16 @@ import {
   HammerIcon,
   LayersIcon,
   Maximize2Icon,
+  MessageSquarePlusIcon,
+  MousePointer2Icon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
   RotateCcwIcon,
+  RulerIcon,
+  ScissorsIcon,
   WrenchIcon,
+  XIcon,
 } from "lucide-react";
 import { useState } from "react";
 import { Button } from "~/components/ui/button";
@@ -28,14 +33,27 @@ import {
   exportBuild3DToDXF,
   exportBuild3DToGLB,
   exportBuild3DToSTL,
+  exportSinglePartToSTL,
 } from "./build3dExporters";
-import { computePartStressScore, computeSpecMetrics } from "./build3dGeometry";
+import {
+  computeSpecMetrics,
+  layoutPartsOnBuildPlate,
+  type PartStressSummary,
+  type StressLoadDirection,
+} from "./build3dGeometry";
 import {
   SAMPLE_CASSETTE_PLAYER_SPEC,
   type Build3DRevision,
   type Build3DSpec,
 } from "./build3dSchema";
-import { Build3DViewport, type Build3DCameraPreset } from "./Build3DViewport";
+import {
+  Build3DViewport,
+  type Build3DCameraPreset,
+  type Build3DChangePin,
+  type Build3DMeasurement,
+  type Build3DSectionAxis,
+  type Build3DToolMode,
+} from "./Build3DViewport";
 
 type Build3DTab = "editor" | "try" | "build";
 
@@ -43,6 +61,11 @@ interface PrinterProfile {
   readonly id: string;
   readonly name: string;
   readonly bedMm: readonly [number, number, number];
+}
+
+interface PartOverride {
+  readonly size?: readonly [number, number, number] | undefined;
+  readonly color?: string | undefined;
 }
 
 const PRINTER_PROFILES: ReadonlyArray<PrinterProfile> = [
@@ -65,19 +88,32 @@ export function Build3DPanel(props: Build3DPanelProps) {
   const [selectedRevisionIndex, setSelectedRevisionIndex] = useState<number | null>(null);
   const [useSampleSpec, setUseSampleSpec] = useState(false);
 
+  // Editor state
+  const [toolMode, setToolMode] = useState<Build3DToolMode>("select");
   const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
   const [highlightedPartIds, setHighlightedPartIds] = useState<ReadonlySet<string>>(new Set());
   const [hiddenPartIds, setHiddenPartIds] = useState<ReadonlySet<string>>(new Set());
   const [partsDrawerOpen, setPartsDrawerOpen] = useState(false);
   const [wireframe, setWireframe] = useState(false);
   const [xray, setXray] = useState(false);
-  const [exploded, setExploded] = useState(false);
+  const [explodeAmount, setExplodeAmount] = useState(0);
+  const [sectionAxis, setSectionAxis] = useState<Build3DSectionAxis>("z");
+  const [sectionPosition, setSectionPosition] = useState(0.55);
+  const [measurement, setMeasurement] = useState<Build3DMeasurement | null>(null);
+  const [changePin, setChangePin] = useState<Build3DChangePin | null>(null);
+  const [changeNote, setChangeNote] = useState("");
+  const [partOverrides, setPartOverrides] = useState<Readonly<Record<string, PartOverride>>>({});
 
+  // Try-it state
   const [motionValues, setMotionValues] = useState<Readonly<Record<string, number>>>({});
   const [playingMotion, setPlayingMotion] = useState(false);
   const [stressOverlay, setStressOverlay] = useState(false);
+  const [stressPartId, setStressPartId] = useState<string | null>(null);
   const [stressLoadNewtons, setStressLoadNewtons] = useState(40);
+  const [stressDirection, setStressDirection] = useState<StressLoadDirection>("down");
+  const [stressSummary, setStressSummary] = useState<PartStressSummary | null>(null);
 
+  // Build-it state
   const [printerId, setPrinterId] = useState("bambu-a1");
   const [exportStatus, setExportStatus] = useState<string | null>(null);
 
@@ -92,11 +128,27 @@ export function Build3DPanel(props: Build3DPanelProps) {
     selectedRevisionIndex !== null && props.revisions[selectedRevisionIndex]
       ? props.revisions[selectedRevisionIndex]!
       : latestRevision;
-  const spec: Build3DSpec | null = activeRevision
+  const baseSpec: Build3DSpec | null = activeRevision
     ? activeRevision.spec
     : useSampleSpec
       ? SAMPLE_CASSETTE_PLAYER_SPEC
       : null;
+
+  // Apply live user dimension/color edits from the Parts panel
+  const spec: Build3DSpec | null = baseSpec
+    ? {
+        ...baseSpec,
+        parts: baseSpec.parts.map((part) => {
+          const override = partOverrides[part.id];
+          if (!override) return part;
+          return {
+            ...part,
+            size: override.size ?? part.size,
+            color: override.color ?? part.color,
+          };
+        }),
+      }
+    : null;
 
   const selectTab = (tab: Build3DTab) => {
     setActiveTab(tab);
@@ -118,27 +170,69 @@ export function Build3DPanel(props: Build3DPanelProps) {
     });
   };
 
+  const updatePartSizeAxis = (partId: string, axisIndex: 0 | 1 | 2, valueMm: number) => {
+    if (!spec || !Number.isFinite(valueMm)) return;
+    const part = spec.parts.find((item) => item.id === partId);
+    if (!part) return;
+    const clamped = Math.max(1, Math.min(500, valueMm));
+    const nextSize: [number, number, number] = [part.size[0], part.size[1], part.size[2]];
+    nextSize[axisIndex] = clamped;
+    setPartOverrides((prev) => ({
+      ...prev,
+      [partId]: { ...prev[partId], size: nextSize },
+    }));
+  };
+
+  const updatePartColor = (partId: string, color: string) => {
+    setPartOverrides((prev) => ({
+      ...prev,
+      [partId]: { ...prev[partId], color },
+    }));
+  };
+
+  const setMotionValue = (partId: string, value: number) => {
+    setMotionValues((prev) => ({ ...prev, [partId]: value }));
+  };
+
   const triggerPartMotion = (partId: string) => {
     if (!spec) return;
     const part = spec.parts.find((item) => item.id === partId);
     if (!part?.motion) return;
     if (part.motion.type === "slide") {
-      setMotionValues((prev) => ({ ...prev, [partId]: 1 }));
+      setMotionValue(partId, 1);
       if (part.motion.springBack !== false) {
-        setTimeout(() => {
-          setMotionValues((prev) => ({ ...prev, [partId]: 0 }));
-        }, 320);
+        setTimeout(() => setMotionValue(partId, 0), 320);
       }
     } else if (part.motion.type === "hinge") {
-      setMotionValues((prev) => ({ ...prev, [partId]: (prev[partId] ?? 0) > 0.5 ? 0 : 1 }));
+      setMotionValue(partId, (motionValues[partId] ?? 0) > 0.5 ? 0 : 1);
     } else if (part.motion.type === "spin") {
       setPlayingMotion((prev) => !prev);
     }
   };
 
-  const runExport = async (format: "stl" | "3mf" | "glb" | "dxf" | "py") => {
+  const submitChangePin = () => {
+    if (!changePin || !props.onRequestPartChange) return;
+    const coords = `${changePin.pointMm[0]}, ${changePin.pointMm[1]}, ${changePin.pointMm[2]} mm`;
+    const trimmed = changeNote.trim();
+    const prompt = trimmed
+      ? gt`Change "${{ name: changePin.partName }}" (${{ id: changePin.partId }}) at [${{ coords }}]: ${{ note: trimmed }}`
+      : gt`Change "${{ name: changePin.partName }}" (${{ id: changePin.partId }}) at [${{ coords }}]: `;
+    props.onRequestPartChange(prompt);
+    setChangeNote("");
+    setChangePin(null);
+  };
+
+  const runExport = async (format: "stl" | "3mf" | "glb" | "dxf" | "py", partId?: string) => {
     if (!spec) return;
     setExportStatus(gt`Exporting ${{ format: format.toUpperCase() }}...`);
+    if (format === "stl" && partId) {
+      const result = exportSinglePartToSTL(spec, partId);
+      if (result) {
+        downloadBlob(result.blob, result.filename);
+        setExportStatus(gt`Saved ${{ filename: result.filename }}`);
+      }
+      return;
+    }
     if (format === "stl") {
       const result = exportBuild3DToSTL(spec);
       downloadBlob(result.blob, result.filename);
@@ -177,7 +271,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
         <div className="max-w-sm space-y-1.5">
           <h2 className="text-sm font-semibold text-foreground">{gt`3D Build Workspace`}</h2>
           <p className="text-xs leading-relaxed text-muted-foreground">
-            {gt`Describe any physical object in chat with 3D Build toggled on. T3 Code renders it live with Editor, Try it (moving parts and stress estimate), and Build it (STL, 3MF, DXF, cut list, and steps).`}
+            {gt`Describe any physical object in chat with 3D Build toggled on. Design with CSG cutouts, measure and slice cross-sections in Editor, drag moving parts and run stress tests in Try it, and lay out your build plate in Build it.`}
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-center gap-2">
@@ -202,17 +296,13 @@ export function Build3DPanel(props: Build3DPanelProps) {
     : null;
   const movingParts = spec.parts.filter((part) => part.motion !== undefined);
   const printer = PRINTER_PROFILES.find((item) => item.id === printerId) ?? PRINTER_PROFILES[1]!;
+  const plateSpec = layoutPartsOnBuildPlate(spec, printer.bedMm);
+  const plateMetrics = computeSpecMetrics(plateSpec);
   const fitsPrinterBed =
-    metrics.widthMm <= printer.bedMm[0] &&
-    metrics.depthMm <= printer.bedMm[1] &&
-    metrics.heightMm <= printer.bedMm[2];
-  const highestStressPart = spec.parts.reduce(
-    (best, part) => {
-      const score = computePartStressScore(part, stressLoadNewtons);
-      return score > best.score ? { part, score } : best;
-    },
-    { part: spec.parts[0]!, score: 0 },
-  );
+    plateMetrics.widthMm <= printer.bedMm[0] &&
+    plateMetrics.depthMm <= printer.bedMm[1] &&
+    plateMetrics.heightMm <= printer.bedMm[2];
+  const hasPartOverrides = Object.keys(partOverrides).length > 0;
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground">
@@ -270,7 +360,10 @@ export function Build3DPanel(props: Build3DPanelProps) {
                   <button
                     key={rev.version}
                     type="button"
-                    onClick={() => setSelectedRevisionIndex(idx)}
+                    onClick={() => {
+                      setSelectedRevisionIndex(idx);
+                      setPartOverrides({});
+                    }}
                     className={cn(
                       "rounded px-1.5 py-0.5 text-2xs font-medium",
                       isCurrent
@@ -294,9 +387,80 @@ export function Build3DPanel(props: Build3DPanelProps) {
       {/* Main body */}
       {activeTab === "build" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+          {/* Interactive 3D Build Plate Layout Preview */}
+          <div className="overflow-hidden rounded-lg border border-border bg-card">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+              <div className="flex items-center gap-2">
+                <HammerIcon className="size-4 text-muted-foreground" />
+                <span className="text-xs font-semibold text-foreground">
+                  {gt`3D Print Plate Layout`}
+                </span>
+              </div>
+              <select
+                value={printerId}
+                onChange={(event) => setPrinterId(event.target.value)}
+                aria-label={gt`3D printer profile`}
+                className="rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+              >
+                {PRINTER_PROFILES.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {gt`${{ name: item.name }} (${{ x: item.bedMm[0] }}×${{ y: item.bedMm[1] }}×${{ z: item.bedMm[2] }}mm)`}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="h-56 w-full">
+              <Build3DViewport
+                spec={plateSpec}
+                mode="plate"
+                toolMode="select"
+                selectedPartId={selectedPartId}
+                highlightedPartIds={highlightedPartIds}
+                hiddenPartIds={hiddenPartIds}
+                wireframe={false}
+                xray={false}
+                explodeAmount={0}
+                sectionAxis="z"
+                sectionPosition={1}
+                stressOverlay={false}
+                stressPartId={null}
+                stressLoadNewtons={40}
+                stressDirection="down"
+                motionValues={{}}
+                playingMotion={false}
+                measurement={null}
+                changePin={null}
+                buildPlateBedMm={printer.bedMm}
+                cameraPresetRequest={null}
+                onSelectPart={setSelectedPartId}
+                onSetMotionValue={setMotionValue}
+                onTriggerPartMotion={triggerPartMotion}
+                onMeasurementChange={setMeasurement}
+                onChangePin={setChangePin}
+              />
+            </div>
+            <div className="flex items-center gap-2 border-t border-border px-3 py-2 text-xs">
+              {fitsPrinterBed ? (
+                <>
+                  <CheckCircle2Icon className="size-4 shrink-0 text-success" />
+                  <span className="text-success">
+                    {gt`All parts fit on ${{ printer: printer.name }} build plate (${{ bed: printer.bedMm.join("×") }}mm).`}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <AlertTriangleIcon className="size-4 shrink-0 text-warning" />
+                  <span className="text-warning">
+                    {gt`Plate layout exceeds ${{ printer: printer.name }} bed (${{ bed: printer.bedMm.join("×") }}mm). Print in multiple plates or scale down.`}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <div className="rounded-lg border border-border bg-card p-2.5">
-              <div className="text-2xs text-muted-foreground">{gt`Dimensions`}</div>
+              <div className="text-2xs text-muted-foreground">{gt`Assembly Size`}</div>
               <div className="mt-0.5 text-xs font-semibold text-foreground">
                 {gt`${{ width: Math.round(metrics.widthMm) }} × ${{ depth: Math.round(metrics.depthMm) }} × ${{ height: Math.round(metrics.heightMm) }} mm`}
               </div>
@@ -321,45 +485,6 @@ export function Build3DPanel(props: Build3DPanelProps) {
             </div>
           </div>
 
-          {/* Printer bed fit */}
-          <div className="rounded-lg border border-border bg-card p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <HammerIcon className="size-4 text-muted-foreground" />
-                <span className="text-xs font-semibold text-foreground">{gt`Printer Bed Fit`}</span>
-              </div>
-              <select
-                value={printerId}
-                onChange={(event) => setPrinterId(event.target.value)}
-                aria-label={gt`3D printer profile`}
-                className="rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
-              >
-                {PRINTER_PROFILES.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {gt`${{ name: item.name }} (${{ x: item.bedMm[0] }}×${{ y: item.bedMm[1] }}×${{ z: item.bedMm[2] }}mm)`}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="mt-2 flex items-center gap-2 text-xs">
-              {fitsPrinterBed ? (
-                <>
-                  <CheckCircle2Icon className="size-4 shrink-0 text-success" />
-                  <span className="text-success">
-                    {gt`Fits comfortably on ${{ printer: printer.name }} build plate.`}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <AlertTriangleIcon className="size-4 shrink-0 text-warning" />
-                  <span className="text-warning">
-                    {gt`Exceeds ${{ printer: printer.name }} bed (${{ bed: printer.bedMm.join("×") }}mm). Split parts or scale down before printing.`}
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-
           {/* Export buttons */}
           <div className="rounded-lg border border-border bg-card p-3">
             <div className="flex items-center justify-between gap-2">
@@ -371,7 +496,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
             <div className="mt-2.5 flex flex-wrap gap-2">
               <Button size="sm" variant="secondary" onClick={() => void runExport("stl")}>
                 <DownloadIcon className="size-3.5" />
-                {gt`STL (3D Print)`}
+                {gt`STL (Full Assembly)`}
               </Button>
               <Button size="sm" variant="secondary" onClick={() => void runExport("3mf")}>
                 <DownloadIcon className="size-3.5" />
@@ -454,7 +579,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
             </div>
           ) : null}
 
-          {/* Parts and Cut List */}
+          {/* Parts and Cut List with per-part STL download */}
           <div className="rounded-lg border border-border bg-card p-3">
             <div className="text-xs font-semibold text-foreground">{gt`Parts & Cut List`}</div>
             <div className="mt-2 overflow-x-auto">
@@ -462,9 +587,9 @@ export function Build3DPanel(props: Build3DPanelProps) {
                 <thead className="border-b border-border text-2xs text-muted-foreground">
                   <tr>
                     <th className="py-1.5 pr-2 font-medium">{gt`Part`}</th>
-                    <th className="py-1.5 pr-2 font-medium">{gt`Group`}</th>
                     <th className="py-1.5 pr-2 font-medium">{gt`Size (mm)`}</th>
-                    <th className="py-1.5 text-right font-medium">{gt`Vol`}</th>
+                    <th className="py-1.5 pr-2 text-right font-medium">{gt`Vol`}</th>
+                    <th className="py-1.5 text-right font-medium">{gt`Export`}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
@@ -479,12 +604,20 @@ export function Build3DPanel(props: Build3DPanelProps) {
                           <span className="truncate">{part.name}</span>
                         </div>
                       </td>
-                      <td className="py-1.5 pr-2 text-muted-foreground">{part.group}</td>
                       <td className="py-1.5 pr-2 font-mono text-2xs text-muted-foreground">
                         {`${Math.round(part.size[0])}×${Math.round(part.size[1])}×${Math.round(part.size[2])}`}
                       </td>
-                      <td className="py-1.5 text-right font-mono text-2xs text-muted-foreground">
+                      <td className="py-1.5 pr-2 text-right font-mono text-2xs text-muted-foreground">
                         {`${part.volumeCm3.toFixed(1)} cm³`}
+                      </td>
+                      <td className="py-1.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => void runExport("stl", part.id)}
+                          className="rounded bg-accent px-1.5 py-0.5 text-2xs text-accent-foreground hover:bg-accent/80"
+                        >
+                          {gt`STL`}
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -498,22 +631,33 @@ export function Build3DPanel(props: Build3DPanelProps) {
           <Build3DViewport
             spec={spec}
             mode={activeTab === "try" ? "try" : "editor"}
+            toolMode={toolMode}
             selectedPartId={selectedPartId}
             highlightedPartIds={highlightedPartIds}
             hiddenPartIds={hiddenPartIds}
             wireframe={wireframe}
             xray={xray}
-            exploded={exploded}
+            explodeAmount={explodeAmount}
+            sectionAxis={sectionAxis}
+            sectionPosition={sectionPosition}
             stressOverlay={activeTab === "try" && stressOverlay}
+            stressPartId={stressPartId}
             stressLoadNewtons={stressLoadNewtons}
+            stressDirection={stressDirection}
             motionValues={motionValues}
             playingMotion={activeTab === "try" && playingMotion}
+            measurement={measurement}
+            changePin={changePin}
             cameraPresetRequest={cameraPresetRequest}
             onSelectPart={(id) => {
               setSelectedPartId(id);
               if (highlightedPartIds.size > 0) setHighlightedPartIds(new Set());
             }}
+            onSetMotionValue={setMotionValue}
             onTriggerPartMotion={triggerPartMotion}
+            onMeasurementChange={setMeasurement}
+            onChangePin={setChangePin}
+            onStressSummary={setStressSummary}
           />
 
           {/* Top-right floating viewport controls */}
@@ -549,19 +693,6 @@ export function Build3DPanel(props: Build3DPanelProps) {
               {gt`Top`}
             </button>
             <div className="mx-0.5 h-3.5 w-px bg-border" />
-            <button
-              type="button"
-              onClick={() => setExploded((prev) => !prev)}
-              aria-label={gt`Exploded view`}
-              className={cn(
-                "rounded p-1 transition-colors",
-                exploded
-                  ? "bg-accent text-accent-foreground"
-                  : "text-muted-foreground hover:bg-accent",
-              )}
-            >
-              <Maximize2Icon className="size-3.5" />
-            </button>
             <button
               type="button"
               onClick={() => setWireframe((prev) => !prev)}
@@ -610,20 +741,31 @@ export function Build3DPanel(props: Build3DPanelProps) {
             </div>
           ) : null}
 
-          {/* Parts drawer */}
+          {/* Parts drawer with direct W/H/D mm & color editing */}
           {partsDrawerOpen ? (
-            <div className="absolute top-14 right-3 bottom-16 z-10 flex w-60 flex-col overflow-hidden rounded-lg border border-border bg-card/95 shadow-xl backdrop-blur">
+            <div className="absolute top-14 right-3 bottom-20 z-10 flex w-64 flex-col overflow-hidden rounded-lg border border-border bg-card/95 shadow-xl backdrop-blur">
               <div className="flex items-center justify-between border-b border-border px-3 py-2 text-xs font-semibold text-foreground">
                 <span>{gt`Parts (${{ count: spec.parts.length }})`}</span>
-                {hiddenPartIds.size > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => setHiddenPartIds(new Set())}
-                    className="text-2xs font-normal text-primary hover:underline"
-                  >
-                    {gt`Show all`}
-                  </button>
-                ) : null}
+                <div className="flex items-center gap-2">
+                  {hasPartOverrides ? (
+                    <button
+                      type="button"
+                      onClick={() => setPartOverrides({})}
+                      className="text-2xs font-normal text-warning hover:underline"
+                    >
+                      {gt`Reset edits`}
+                    </button>
+                  ) : null}
+                  {hiddenPartIds.size > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setHiddenPartIds(new Set())}
+                      className="text-2xs font-normal text-primary hover:underline"
+                    >
+                      {gt`Show all`}
+                    </button>
+                  ) : null}
+                </div>
               </div>
               <div className="flex-1 space-y-0.5 overflow-y-auto p-1.5">
                 {spec.parts.map((part) => {
@@ -666,43 +808,248 @@ export function Build3DPanel(props: Build3DPanelProps) {
                   );
                 })}
               </div>
+              {selectedPart ? (
+                <div className="space-y-2 border-t border-border bg-background/80 p-2.5 text-2xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-semibold text-foreground">
+                      {selectedPart.name}
+                    </span>
+                    <input
+                      type="color"
+                      value={selectedPart.color}
+                      onChange={(event) => updatePartColor(selectedPart.id, event.target.value)}
+                      aria-label={gt`Part color`}
+                      className="h-5 w-7 cursor-pointer rounded border border-border bg-transparent"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <label className="flex flex-col gap-0.5 text-muted-foreground">
+                      <span>{gt`W (mm)`}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={500}
+                        value={Math.round(selectedPart.size[0])}
+                        onChange={(event) =>
+                          updatePartSizeAxis(selectedPart.id, 0, Number(event.target.value))
+                        }
+                        className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-foreground"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5 text-muted-foreground">
+                      <span>{gt`H (mm)`}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={500}
+                        value={Math.round(selectedPart.size[1])}
+                        onChange={(event) =>
+                          updatePartSizeAxis(selectedPart.id, 1, Number(event.target.value))
+                        }
+                        className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-foreground"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5 text-muted-foreground">
+                      <span>{gt`D (mm)`}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={500}
+                        value={Math.round(selectedPart.size[2])}
+                        onChange={(event) =>
+                          updatePartSizeAxis(selectedPart.id, 2, Number(event.target.value))
+                        }
+                        className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-foreground"
+                      />
+                    </label>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* Inline Change Pin Popover */}
+          {activeTab === "editor" && changePin ? (
+            <div className="pointer-events-auto absolute bottom-20 left-1/2 z-20 flex w-80 -translate-x-1/2 flex-col gap-2 rounded-lg border border-border bg-card/95 p-3 text-xs shadow-2xl backdrop-blur">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-semibold text-foreground">
+                  {gt`Pin on ${{ name: changePin.partName }}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setChangePin(null)}
+                  aria-label={gt`Dismiss pin`}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  <XIcon className="size-3.5" />
+                </button>
+              </div>
+              <div className="font-mono text-3xs text-muted-foreground">
+                {gt`${{ x: changePin.pointMm[0] }}, ${{ y: changePin.pointMm[1] }}, ${{ z: changePin.pointMm[2] }} mm`}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={changeNote}
+                  onChange={(event) => setChangeNote(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") submitChangePin();
+                  }}
+                  placeholder={gt`Describe the change here...`}
+                  className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+                />
+                <Button size="xs" variant="default" onClick={submitChangePin}>
+                  {gt`Ask`}
+                </Button>
+              </div>
             </div>
           ) : null}
 
           {/* Bottom floating bar */}
           {activeTab === "editor" ? (
-            <div className="pointer-events-auto absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-border bg-card/95 px-3 py-1.5 text-xs shadow-xl backdrop-blur">
-              {selectedPart ? (
-                <>
-                  <span
-                    className="inline-block size-2.5 shrink-0 rounded-full border border-border"
-                    style={{ backgroundColor: selectedPart.color }}
-                  />
-                  <span className="max-w-44 truncate font-medium text-foreground">
-                    {selectedPart.name}
-                  </span>
-                  <span className="font-mono text-2xs text-muted-foreground">
-                    {gt`${{ w: Math.round(selectedPart.size[0]) }}×${{ h: Math.round(selectedPart.size[1]) }}×${{ d: Math.round(selectedPart.size[2]) }}mm`}
-                  </span>
-                  {props.onRequestPartChange ? (
+            <div className="pointer-events-auto absolute bottom-3 left-1/2 z-10 flex max-w-[95%] -translate-x-1/2 flex-col items-center gap-1.5">
+              {/* Contextual sub-bar for Measure / Section / Explode */}
+              {toolMode === "measure" ? (
+                <div className="flex items-center gap-2 rounded-lg border border-border bg-card/95 px-3 py-1 text-2xs text-foreground shadow-lg backdrop-blur">
+                  {measurement && measurement.distanceMm > 0 ? (
+                    <>
+                      <span className="font-mono font-semibold text-primary">
+                        {`${measurement.distanceMm.toFixed(1)} mm`}
+                      </span>
+                      <span className="font-mono text-muted-foreground">
+                        {gt`(ΔX ${{ dx: measurement.dx.toFixed(1) }} · ΔY ${{ dy: measurement.dy.toFixed(1) }} · ΔZ ${{ dz: measurement.dz.toFixed(1) }})`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setMeasurement(null)}
+                        className="text-muted-foreground hover:text-foreground"
+                      >
+                        {gt`Clear`}
+                      </button>
+                    </>
+                  ) : (
+                    <span className="text-muted-foreground">
+                      {measurement
+                        ? gt`Click second point on model to measure`
+                        : gt`Click any two points on the 3D model to measure in mm`}
+                    </span>
+                  )}
+                </div>
+              ) : null}
+
+              {toolMode === "section" ? (
+                <div className="flex items-center gap-2 rounded-lg border border-border bg-card/95 px-3 py-1 text-2xs text-foreground shadow-lg backdrop-blur">
+                  <span className="text-muted-foreground">{gt`Cross-Section`}</span>
+                  {(["x", "y", "z"] as const).map((axis) => (
                     <button
+                      key={axis}
                       type="button"
-                      onClick={() =>
-                        props.onRequestPartChange?.(
-                          gt`Change part "${{ name: selectedPart.name }}" (${{ id: selectedPart.id }}): `,
-                        )
-                      }
-                      className="rounded-md bg-primary px-2.5 py-1 text-2xs font-medium text-primary-foreground hover:bg-primary/90"
+                      onClick={() => setSectionAxis(axis)}
+                      className={cn(
+                        "rounded px-1.5 py-0.5 font-mono uppercase",
+                        sectionAxis === axis
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-accent text-accent-foreground",
+                      )}
                     >
-                      {gt`Change`}
+                      {axis}
                     </button>
-                  ) : null}
-                </>
-              ) : (
-                <span className="text-2xs text-muted-foreground">
-                  {gt`${{ width: Math.round(metrics.widthMm) }}×${{ depth: Math.round(metrics.depthMm) }}×${{ height: Math.round(metrics.heightMm) }} mm · Click any part to inspect or change`}
-                </span>
-              )}
+                  ))}
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={0.98}
+                    step={0.01}
+                    value={sectionPosition}
+                    onChange={(event) => setSectionPosition(Number(event.target.value))}
+                    aria-label={gt`Cross-section cut position`}
+                    className="w-28 accent-primary"
+                  />
+                </div>
+              ) : null}
+
+              {/* Main CAD tool pill */}
+              <div className="flex flex-wrap items-center justify-center gap-1 rounded-lg border border-border bg-card/95 px-2 py-1 text-xs shadow-xl backdrop-blur">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolMode("select");
+                    setChangePin(null);
+                  }}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium",
+                    toolMode === "select"
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                >
+                  <MousePointer2Icon className="size-3.5" />
+                  {gt`Select`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolMode("measure");
+                    setChangePin(null);
+                  }}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium",
+                    toolMode === "measure"
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                >
+                  <RulerIcon className="size-3.5" />
+                  {gt`Measure`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolMode("section");
+                    setChangePin(null);
+                  }}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium",
+                    toolMode === "section"
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                >
+                  <ScissorsIcon className="size-3.5" />
+                  {gt`Section`}
+                </button>
+                <label className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-2xs text-muted-foreground">
+                  <Maximize2Icon className="size-3" />
+                  <span>{gt`Explode`}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={explodeAmount}
+                    onChange={(event) => setExplodeAmount(Number(event.target.value))}
+                    aria-label={gt`Exploded view amount`}
+                    className="w-16 accent-primary"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setToolMode(toolMode === "change" ? "select" : "change")}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium",
+                    toolMode === "change"
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-accent text-accent-foreground hover:bg-accent/80",
+                  )}
+                >
+                  <MessageSquarePlusIcon className="size-3.5" />
+                  {gt`Change`}
+                </button>
+              </div>
+
+              <div className="text-3xs text-muted-foreground">
+                {gt`Have someone qualified check any design before it is used.`}
+              </div>
             </div>
           ) : (
             <div className="pointer-events-auto absolute right-3 bottom-3 left-3 z-10 flex flex-col gap-2 rounded-lg border border-border bg-card/95 p-2.5 text-xs shadow-xl backdrop-blur">
@@ -740,29 +1087,59 @@ export function Build3DPanel(props: Build3DPanelProps) {
                   </button>
                 </div>
 
-                {stressOverlay ? (
-                  <div className="flex items-center gap-2 text-2xs text-muted-foreground">
-                    <span>{gt`Load: ${{ newtons: stressLoadNewtons }}N`}</span>
-                    <input
-                      type="range"
-                      min={5}
-                      max={200}
-                      step={5}
-                      value={stressLoadNewtons}
-                      onChange={(event) => setStressLoadNewtons(Number(event.target.value))}
-                      aria-label={gt`Stress test load in Newtons`}
-                      className="w-24 accent-primary"
-                    />
-                    <span className="hidden text-warning sm:inline">
-                      {gt`Peak: ${{ name: highestStressPart.part.name }} (${{ pct: Math.round(highestStressPart.score * 100) }}%)`}
-                    </span>
-                  </div>
-                ) : (
+                {!stressOverlay ? (
                   <span className="text-2xs text-muted-foreground">
-                    {gt`Click moving parts in 3D or use controls below`}
+                    {gt`Drag hinges, press buttons, or spin wheels directly in 3D`}
                   </span>
-                )}
+                ) : null}
               </div>
+
+              {stressOverlay ? (
+                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2 text-2xs text-muted-foreground">
+                  <select
+                    value={stressPartId ?? ""}
+                    onChange={(event) => setStressPartId(event.target.value || null)}
+                    aria-label={gt`Part to stress test`}
+                    className="rounded border border-border bg-background px-1.5 py-0.5 text-foreground"
+                  >
+                    <option value="">{gt`All parts`}</option>
+                    {spec.parts.map((part) => (
+                      <option key={part.id} value={part.id}>
+                        {part.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={stressDirection}
+                    onChange={(event) =>
+                      setStressDirection(event.target.value as StressLoadDirection)
+                    }
+                    aria-label={gt`Load direction`}
+                    className="rounded border border-border bg-background px-1.5 py-0.5 text-foreground"
+                  >
+                    <option value="down">{gt`Downward load`}</option>
+                    <option value="side">{gt`Side load`}</option>
+                    <option value="pull">{gt`Pull load`}</option>
+                    <option value="twist">{gt`Twist / torque`}</option>
+                  </select>
+                  <span>{gt`${{ newtons: stressLoadNewtons }}N`}</span>
+                  <input
+                    type="range"
+                    min={5}
+                    max={200}
+                    step={5}
+                    value={stressLoadNewtons}
+                    onChange={(event) => setStressLoadNewtons(Number(event.target.value))}
+                    aria-label={gt`Stress test load in Newtons`}
+                    className="w-24 accent-primary"
+                  />
+                  {stressSummary ? (
+                    <span className="font-mono text-warning">
+                      {gt`Peak ${{ mpa: stressSummary.maxStressMpa }} MPa · Defl ${{ mm: stressSummary.maxDeflectionMm }}mm · SF ${{ sf: stressSummary.safetyFactor }}x`}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
 
               {movingParts.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
@@ -784,10 +1161,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
                             step={0.02}
                             value={value}
                             onChange={(event) =>
-                              setMotionValues((prev) => ({
-                                ...prev,
-                                [part.id]: Number(event.target.value),
-                              }))
+                              setMotionValue(part.id, Number(event.target.value))
                             }
                             className="w-20 accent-primary"
                           />
@@ -810,7 +1184,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
 
               {stressOverlay ? (
                 <div className="text-3xs text-muted-foreground">
-                  {gt`Early analytical estimate only. Physically test any load-bearing or safety-critical part.`}
+                  {gt`Early analytical estimate only (single-part, no infill or impact modeling). Physically test any load-bearing part.`}
                 </div>
               ) : null}
             </div>

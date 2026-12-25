@@ -11,6 +11,27 @@
       "shape": "box",
       "size": [92, 118, 32],
       "bevel": 4,
+      "cutouts": [
+        {
+          "shape": "box",
+          "op": "subtract",
+          "size": [68, 66, 16],
+          "bevel": 2,
+          "position": [0, 7, 10]
+        },
+        {
+          "shape": "box",
+          "op": "subtract",
+          "size": [64, 8, 18],
+          "position": [-3, 56, 1]
+        },
+        {
+          "shape": "cylinder",
+          "op": "subtract",
+          "size": [6, 12, 6],
+          "position": [36, 56, 1]
+        }
+      ],
       "position": [0, 59, 0],
       "color": "#e6dec8",
       "material": "pla"
@@ -22,6 +43,15 @@
       "shape": "box",
       "size": [82, 108, 4],
       "bevel": 2.5,
+      "cutouts": [
+        {
+          "shape": "box",
+          "op": "subtract",
+          "size": [62, 60, 8],
+          "bevel": 2,
+          "position": [0, 8, 0]
+        }
+      ],
       "position": [0, 58, 15.5],
       "color": "#226f7a",
       "material": "matte",

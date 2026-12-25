@@ -31,6 +31,9 @@ Include a single fenced \`\`\`t3-3d\`\`\` JSON block with this schema:
       "innerRadius": 4,
       "points": [[x, y], ...],
       "holes": [[[x, y], ...]],
+      "cutouts": [
+        { "shape": "box" | "cylinder" | "sphere" | "capsule", "op": "subtract" | "union" | "intersect", "size": [w, h, d], "bevel": 1, "position": [localX, localY, localZ], "rotation": [rx, ry, rz] }
+      ],
       "position": [xMm, yMm, zMm],
       "rotation": [rxDeg, ryDeg, rzDeg],
       "color": "#2a6f7b",

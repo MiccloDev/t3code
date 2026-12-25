@@ -65,6 +65,20 @@ export function exportBuild3DToSTL(spec: Build3DSpec): { filename: string; blob:
   };
 }
 
+export function exportSinglePartToSTL(
+  spec: Build3DSpec,
+  partId: string,
+): { filename: string; blob: Blob } | null {
+  const part = spec.parts.find((item) => item.id === partId);
+  if (!part) return null;
+  const singleSpec: Build3DSpec = {
+    ...spec,
+    title: `${spec.title}-${part.id}`,
+    parts: [{ ...part, position: [0, part.size[1] / 2, 0] }],
+  };
+  return exportBuild3DToSTL(singleSpec);
+}
+
 export async function exportBuild3DToGLB(
   spec: Build3DSpec,
 ): Promise<{ filename: string; blob: Blob }> {

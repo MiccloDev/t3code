@@ -205,6 +205,7 @@ import {
 import { resolveLinkTarget } from "../browser/browserLinkTarget";
 import { PullRequestLinkPreview } from "./pullRequest/PullRequestLinkPreview";
 import { IssueLinkPreview, IssueLinkPreviewFallback } from "./issue/IssueLinkPreview";
+import { Build3DArtifactCard } from "./build3d/Build3DArtifactCard";
 import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./chat/MarkdownCodeBlock";
 import { createMarkdownRenderer } from "./chat/markdownRenderer";
 import type { MarkdownExtensions, WordsHastOptions } from "../markdown/wordsHast";
@@ -1886,6 +1887,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       isStreaming,
       onRunShellCommand,
       previewMarkdownFences,
+      threadRef,
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
     const codeBlock = extractCodeBlock(children);
@@ -1916,6 +1918,19 @@ const CHAT_MARKDOWN_COMPONENTS = {
         </Suspense>
       </RenderErrorBoundary>
     );
+    if (language === "t3-3d" || language === "3d-build") {
+      return (
+        <Build3DArtifactCard
+          code={codeBlock.code}
+          isStreaming={isStreaming && !isClosedCodeFence(node, text, codeBlock.code)}
+          onOpenWorkspace={
+            threadRef ? () => useRightPanelStore.getState().open(threadRef, "build-3d") : undefined
+          }
+        >
+          {highlightedCode}
+        </Build3DArtifactCard>
+      );
+    }
     if (language === "mermaid") {
       return (
         <MarkdownMermaidCodeBlock

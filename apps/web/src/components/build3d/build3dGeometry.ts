@@ -1,7 +1,24 @@
 import * as THREE from "three";
-import type { Build3DMaterialKind, Build3DPart, Build3DSpec } from "./build3dSchema";
+import { ADDITION, Brush, Evaluator, INTERSECTION, SUBTRACTION } from "three-bvh-csg";
+import type { Build3DCutout, Build3DMaterialKind, Build3DPart, Build3DSpec } from "./build3dSchema";
 
 const DEG_TO_RAD = Math.PI / 180;
+const csgEvaluator = new Evaluator();
+csgEvaluator.useGroups = false;
+
+export type StressLoadDirection = "down" | "side" | "pull" | "twist";
+
+function ensureCsgReady(geometry: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geom = geometry.index ? geometry.toNonIndexed() : geometry.clone();
+  if (!geom.getAttribute("normal")) {
+    geom.computeVertexNormals();
+  }
+  if (!geom.getAttribute("uv")) {
+    const count = geom.getAttribute("position").count;
+    geom.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+  }
+  return geom;
+}
 
 function createRoundedBoxGeometry(
   width: number,
@@ -105,32 +122,94 @@ function createExtrudeGeometry(part: Build3DPart): THREE.BufferGeometry {
   return geom;
 }
 
+function createCutoutGeometry(cutout: Build3DCutout): THREE.BufferGeometry {
+  const [w, h, d] = cutout.size;
+  switch (cutout.shape) {
+    case "cylinder":
+      return new THREE.CylinderGeometry(w / 2, w / 2, h, 28);
+    case "sphere":
+      return new THREE.SphereGeometry(Math.max(w, h, d) / 2, 24, 18);
+    case "capsule": {
+      const r = Math.min(w, d) / 2;
+      return new THREE.CapsuleGeometry(r, Math.max(0.5, h - r * 2), 8, 20);
+    }
+    case "box":
+    default:
+      return createRoundedBoxGeometry(w, h, d, cutout.bevel ?? 0);
+  }
+}
+
+function applyCutoutsCsg(
+  baseGeometry: THREE.BufferGeometry,
+  cutouts: ReadonlyArray<Build3DCutout>,
+): THREE.BufferGeometry {
+  let currentBrush = new Brush(ensureCsgReady(baseGeometry));
+  currentBrush.updateMatrixWorld();
+
+  for (const cutout of cutouts) {
+    const cutGeom = ensureCsgReady(createCutoutGeometry(cutout));
+    const cutBrush = new Brush(cutGeom);
+    cutBrush.position.set(cutout.position[0], cutout.position[1], cutout.position[2]);
+    const rot = cutout.rotation ?? [0, 0, 0];
+    cutBrush.rotation.set(rot[0] * DEG_TO_RAD, rot[1] * DEG_TO_RAD, rot[2] * DEG_TO_RAD);
+    cutBrush.updateMatrixWorld();
+
+    const op =
+      cutout.op === "union" ? ADDITION : cutout.op === "intersect" ? INTERSECTION : SUBTRACTION;
+
+    const resultBrush = csgEvaluator.evaluate(currentBrush, cutBrush, op);
+    currentBrush.geometry.dispose();
+    cutBrush.geometry.dispose();
+    currentBrush = resultBrush;
+  }
+
+  const finalGeom = currentBrush.geometry;
+  finalGeom.computeVertexNormals();
+  return finalGeom;
+}
+
 function createPartGeometry(part: Build3DPart): THREE.BufferGeometry {
   const [w, h, d] = part.size;
+  let base: THREE.BufferGeometry;
   switch (part.shape) {
     case "box":
-      return createRoundedBoxGeometry(w, h, d, part.bevel ?? 0);
+      base = createRoundedBoxGeometry(w, h, d, part.bevel ?? 0);
+      break;
     case "cylinder":
-      return new THREE.CylinderGeometry(w / 2, w / 2, h, 32);
+      base = new THREE.CylinderGeometry(w / 2, w / 2, h, 32);
+      break;
     case "tube":
-      return createTubeGeometry(w, part.innerRadius ?? w * 0.25, d);
+      base = createTubeGeometry(w, part.innerRadius ?? w * 0.25, d);
+      break;
     case "sphere":
-      return new THREE.SphereGeometry(Math.max(w, h, d) / 2, 32, 24);
+      base = new THREE.SphereGeometry(Math.max(w, h, d) / 2, 32, 24);
+      break;
     case "cone":
-      return new THREE.ConeGeometry(w / 2, h, 32);
+      base = new THREE.ConeGeometry(w / 2, h, 32);
+      break;
     case "torus": {
       const tubeR = Math.max(0.5, Math.min(w, h, d) * 0.22);
       const majorR = Math.max(tubeR + 0.5, w / 2 - tubeR);
-      return new THREE.TorusGeometry(majorR, tubeR, 18, 36);
+      base = new THREE.TorusGeometry(majorR, tubeR, 18, 36);
+      break;
     }
     case "capsule": {
       const r = Math.min(w, d) / 2;
       const length = Math.max(0.5, h - r * 2);
-      return new THREE.CapsuleGeometry(r, length, 10, 24);
+      base = new THREE.CapsuleGeometry(r, length, 10, 24);
+      break;
     }
     case "extrude":
-      return createExtrudeGeometry(part);
+      base = createExtrudeGeometry(part);
+      break;
   }
+
+  if (part.cutouts && part.cutouts.length > 0) {
+    const result = applyCutoutsCsg(base, part.cutouts);
+    base.dispose();
+    return result;
+  }
+  return base;
 }
 
 function createPartMaterial(
@@ -260,32 +339,174 @@ export function buildAssemblyScene(spec: Build3DSpec): {
   return { root, entries };
 }
 
-/**
- * Analytical early stress estimate (0..1) combining thinness/slenderness,
- * part stress hints, and applied load in Newtons.
- */
 export function computePartStressScore(part: Build3DPart, loadNewtons: number): number {
   const [w, h, d] = part.size;
   const minDim = Math.min(w, h, d);
   const maxDim = Math.max(w, h, d);
   const slenderness = Math.min(1, maxDim / Math.max(minDim, 1) / 14);
   const thinWallPenalty = minDim < 3 ? 0.35 : minDim < 5 ? 0.18 : 0.04;
+  const cutoutPenalty = part.cutouts && part.cutouts.length > 0 ? 0.14 : 0;
   const hint = part.stress?.loadFactor ?? (part.motion ? 0.35 : 0.12);
   const loadScale = Math.min(1.4, Math.max(0.2, loadNewtons / 50));
   return Math.min(
     1,
-    Math.max(0.05, (hint * 0.55 + slenderness * 0.25 + thinWallPenalty) * loadScale),
+    Math.max(0.05, (hint * 0.5 + slenderness * 0.25 + thinWallPenalty + cutoutPenalty) * loadScale),
   );
 }
 
-export function stressScoreToColor(score: number): THREE.Color {
-  const clamped = Math.min(1, Math.max(0, score));
-  if (clamped < 0.5) {
-    const t = clamped * 2;
-    return new THREE.Color().setRGB(0.15 + t * 0.8, 0.78 - t * 0.08, 0.35 * (1 - t));
+function heatRampRgb(t: number): readonly [number, number, number] {
+  const v = Math.min(1, Math.max(0, t));
+  if (v < 0.25) {
+    const k = v / 0.25;
+    return [0.12, 0.38 + k * 0.45, 0.92 - k * 0.12];
   }
-  const t = (clamped - 0.5) * 2;
-  return new THREE.Color().setRGB(0.95, 0.7 * (1 - t) + 0.14 * t, 0.12);
+  if (v < 0.5) {
+    const k = (v - 0.25) / 0.25;
+    return [0.12 + k * 0.45, 0.83, 0.8 - k * 0.62];
+  }
+  if (v < 0.75) {
+    const k = (v - 0.5) / 0.25;
+    return [0.57 + k * 0.4, 0.83 - k * 0.2, 0.18 - k * 0.08];
+  }
+  const k = (v - 0.75) / 0.25;
+  return [0.97, 0.63 - k * 0.48, 0.1];
+}
+
+export interface PartStressSummary {
+  readonly maxStressMpa: number;
+  readonly maxDeflectionMm: number;
+  readonly safetyFactor: number;
+}
+
+/**
+ * Paints a smooth per-vertex FEA-style stress gradient onto the mesh geometry
+ * (blue -> cyan -> green -> yellow -> red) based on load direction, bending arm,
+ * thin-section proximity, and cutout concentration.
+ */
+export function applyVertexStressHeatmap(
+  geometry: THREE.BufferGeometry,
+  part: Build3DPart,
+  loadNewtons: number,
+  direction: StressLoadDirection,
+): PartStressSummary {
+  const pos = geometry.getAttribute("position");
+  const colors = new Float32Array(pos.count * 3);
+  const [w, h, d] = part.size;
+  const hw = Math.max(w / 2, 1);
+  const hh = Math.max(h / 2, 1);
+  const hd = Math.max(d / 2, 1);
+  const baseScore = computePartStressScore(part, loadNewtons);
+
+  let peakField = 0.05;
+  for (let i = 0; i < pos.count; i += 1) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const nx = x / hw;
+    const ny = y / hh;
+    const nz = z / hd;
+
+    // Stress concentrates at the fixed root / bending arm depending on load direction
+    let spatial = 0.35;
+    if (direction === "down") {
+      spatial = 0.25 + (1 - Math.abs(ny)) * 0.35 + (1 - (ny + 1) * 0.5) * 0.4;
+    } else if (direction === "side") {
+      spatial = 0.25 + Math.abs(nx) * 0.55 + Math.abs(nz) * 0.2;
+    } else if (direction === "pull") {
+      spatial = 0.3 + Math.abs(nz) * 0.5 + (1 - Math.abs(nx)) * 0.2;
+    } else {
+      // twist: highest at outer torsional radius
+      spatial = 0.2 + Math.min(1, Math.hypot(nx, nz) * 0.72) * 0.8;
+    }
+
+    // Stress riser near cutout boundaries
+    let riser = 0;
+    if (part.cutouts) {
+      for (const c of part.cutouts) {
+        const dx = (x - c.position[0]) / Math.max(c.size[0] / 2, 1);
+        const dy = (y - c.position[1]) / Math.max(c.size[1] / 2, 1);
+        const dz = (z - c.position[2]) / Math.max(c.size[2] / 2, 1);
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist < 1.65) {
+          riser = Math.max(riser, (1.65 - dist) * 0.38);
+        }
+      }
+    }
+
+    const field = Math.min(1, Math.max(0.04, baseScore * spatial + riser * (loadNewtons / 80)));
+    if (field > peakField) peakField = field;
+    const [r, g, b] = heatRampRgb(field);
+    colors[i * 3] = r;
+    colors[i * 3 + 1] = g;
+    colors[i * 3 + 2] = b;
+  }
+
+  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  // PLA typical yield ~50 MPa; scale estimate monotonically with load and peak field
+  const maxStressMpa = Number((peakField * 58).toFixed(1));
+  const minSection = Math.max(1, Math.min(w, h, d));
+  const span = Math.max(w, h, d);
+  const maxDeflectionMm = Number(
+    Math.min(15, (loadNewtons * span * 0.00045) / (minSection * minSection * 0.08 + 1)).toFixed(2),
+  );
+  const safetyFactor = Number(Math.max(0.2, 50 / Math.max(maxStressMpa, 0.5)).toFixed(2));
+  return { maxStressMpa, maxDeflectionMm, safetyFactor };
+}
+
+/**
+ * Lays out all parts flat in rows on the build plate (y = h/2) for the Build It plate preview.
+ */
+export function layoutPartsOnBuildPlate(
+  spec: Build3DSpec,
+  bedMm: readonly [number, number, number],
+): Build3DSpec {
+  const spacing = 8;
+  const maxRowWidth = Math.max(80, bedMm[0] - 16);
+  const placed: Build3DPart[] = [];
+  let cursorX = 0;
+  let cursorZ = 0;
+  let rowDepth = 0;
+  const rows: Array<{ part: Build3DPart; x: number; z: number }> = [];
+
+  for (const part of spec.parts) {
+    const [w, h, d] = part.size;
+    if (cursorX > 0 && cursorX + w > maxRowWidth) {
+      cursorX = 0;
+      cursorZ += rowDepth + spacing;
+      rowDepth = 0;
+    }
+    rows.push({ part, x: cursorX + w / 2, z: cursorZ + d / 2 });
+    cursorX += w + spacing;
+    rowDepth = Math.max(rowDepth, d);
+    void h;
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const item of rows) {
+    minX = Math.min(minX, item.x - item.part.size[0] / 2);
+    maxX = Math.max(maxX, item.x + item.part.size[0] / 2);
+    minZ = Math.min(minZ, item.z - item.part.size[2] / 2);
+    maxZ = Math.max(maxZ, item.z + item.part.size[2] / 2);
+  }
+  const offsetX = Number.isFinite(minX + maxX) ? (minX + maxX) / 2 : 0;
+  const offsetZ = Number.isFinite(minZ + maxZ) ? (minZ + maxZ) / 2 : 0;
+
+  for (const item of rows) {
+    placed.push({
+      ...item.part,
+      position: [item.x - offsetX, item.part.size[1] / 2, item.z - offsetZ],
+      rotation: [0, 0, 0],
+      motion: undefined,
+    });
+  }
+
+  return {
+    ...spec,
+    parts: placed,
+  };
 }
 
 export interface PartMetric {
@@ -310,29 +531,44 @@ export interface SpecMetrics {
 
 function approximatePartVolumeMm3(part: Build3DPart): number {
   const [w, h, d] = part.size;
+  let vol: number;
   switch (part.shape) {
     case "cylinder":
     case "capsule":
-      return Math.PI * (w / 2) ** 2 * h;
+      vol = Math.PI * (w / 2) ** 2 * h;
+      break;
     case "tube": {
       const outer = Math.PI * (w / 2) ** 2;
       const inner = Math.PI * (part.innerRadius ?? w * 0.25) ** 2;
-      return Math.max(1, outer - inner) * d;
+      vol = Math.max(1, outer - inner) * d;
+      break;
     }
     case "sphere":
-      return (4 / 3) * Math.PI * (Math.max(w, h, d) / 2) ** 3;
+      vol = (4 / 3) * Math.PI * (Math.max(w, h, d) / 2) ** 3;
+      break;
     case "cone":
-      return (1 / 3) * Math.PI * (w / 2) ** 2 * h;
+      vol = (1 / 3) * Math.PI * (w / 2) ** 2 * h;
+      break;
     case "torus": {
       const r = Math.min(w, h, d) * 0.22;
       const R = Math.max(r, w / 2 - r);
-      return 2 * Math.PI ** 2 * R * r ** 2;
+      vol = 2 * Math.PI ** 2 * R * r ** 2;
+      break;
     }
     case "box":
     case "extrude":
     default:
-      return w * h * d * 0.92;
+      vol = w * h * d * 0.92;
+      break;
   }
+  if (part.cutouts) {
+    for (const c of part.cutouts) {
+      if (c.op === "subtract" || c.op === undefined) {
+        vol -= c.size[0] * c.size[1] * c.size[2] * 0.6;
+      }
+    }
+  }
+  return Math.max(10, vol);
 }
 
 export function computeSpecMetrics(spec: Build3DSpec): SpecMetrics {
@@ -372,7 +608,6 @@ export function computeSpecMetrics(spec: Build3DSpec): SpecMetrics {
   const widthMm = Number.isFinite(maxX - minX) ? Math.max(0, maxX - minX) : 0;
   const heightMm = Number.isFinite(maxY - minY) ? Math.max(0, maxY - minY) : 0;
   const depthMm = Number.isFinite(maxZ - minZ) ? Math.max(0, maxZ - minZ) : 0;
-  // Typical FDM PLA part with 3 walls + 15-20% infill averages ~32% of solid bounding volume.
   const estimatedFilamentGrams = Math.max(1, Math.round(totalVolumeCm3 * 0.32 * 1.24));
   const estimatedPrintMinutes = Math.max(10, Math.round(estimatedFilamentGrams * 2.4));
 

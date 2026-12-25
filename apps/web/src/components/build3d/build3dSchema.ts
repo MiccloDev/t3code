@@ -52,6 +52,17 @@ export interface Build3DStressHint {
   readonly note?: string | undefined;
 }
 
+export type Build3DCsgOp = "subtract" | "union" | "intersect";
+
+export interface Build3DCutout {
+  readonly shape: "box" | "cylinder" | "sphere" | "capsule";
+  readonly op?: Build3DCsgOp | undefined;
+  readonly size: readonly [number, number, number];
+  readonly bevel?: number | undefined;
+  readonly position: readonly [number, number, number];
+  readonly rotation?: readonly [number, number, number] | undefined;
+}
+
 export interface Build3DPart {
   readonly id: string;
   readonly name: string;
@@ -62,6 +73,7 @@ export interface Build3DPart {
   readonly innerRadius?: number | undefined;
   readonly points?: ReadonlyArray<readonly [number, number]> | undefined;
   readonly holes?: ReadonlyArray<ReadonlyArray<readonly [number, number]>> | undefined;
+  readonly cutouts?: ReadonlyArray<Build3DCutout> | undefined;
   readonly position: readonly [number, number, number];
   readonly rotation?: readonly [number, number, number] | undefined;
   readonly color: string;
@@ -189,6 +201,42 @@ function parseMotion(raw: unknown): Build3DMotion | undefined {
   return undefined;
 }
 
+const VALID_CUTOUT_SHAPES = new Set<Build3DCutout["shape"]>([
+  "box",
+  "cylinder",
+  "sphere",
+  "capsule",
+]);
+
+function parseCutouts(raw: unknown): ReadonlyArray<Build3DCutout> | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const cutouts: Build3DCutout[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const shape: Build3DCutout["shape"] =
+      typeof obj.shape === "string" && VALID_CUTOUT_SHAPES.has(obj.shape as Build3DCutout["shape"])
+        ? (obj.shape as Build3DCutout["shape"])
+        : "box";
+    const rawSize = asVec3(obj.size, [10, 10, 10]);
+    const op: Build3DCsgOp =
+      obj.op === "union" || obj.op === "intersect" || obj.op === "subtract" ? obj.op : "subtract";
+    cutouts.push({
+      shape,
+      op,
+      size: [
+        Math.max(0.5, Math.abs(rawSize[0])),
+        Math.max(0.5, Math.abs(rawSize[1])),
+        Math.max(0.5, Math.abs(rawSize[2])),
+      ],
+      bevel: typeof obj.bevel === "number" && obj.bevel > 0 ? obj.bevel : undefined,
+      position: asVec3(obj.position, [0, 0, 0]),
+      rotation: obj.rotation ? asVec3(obj.rotation, [0, 0, 0]) : undefined,
+    });
+  }
+  return cutouts.length > 0 ? cutouts : undefined;
+}
+
 function parsePart(raw: unknown, index: number): Build3DPart | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
@@ -228,6 +276,7 @@ function parsePart(raw: unknown, index: number): Build3DPart | null {
       typeof obj.innerRadius === "number" && obj.innerRadius > 0 ? obj.innerRadius : undefined,
     points: asPoints2D(obj.points),
     holes: holesRaw && holesRaw.length > 0 ? holesRaw : undefined,
+    cutouts: parseCutouts(obj.cutouts),
     position: asVec3(obj.position, [0, size[1] / 2, 0]),
     rotation: obj.rotation ? asVec3(obj.rotation, [0, 0, 0]) : undefined,
     color,
