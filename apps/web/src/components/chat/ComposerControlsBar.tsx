@@ -271,15 +271,6 @@ export function ComposerControlsBar(props: {
     <>
       <ComposerControl
         size={controlSize}
-        aria-pressed={props.cavemanEnabled}
-        aria-label={gt`Caveman: shorter replies in this chat`}
-        className="aria-pressed:bg-message-action aria-pressed:text-message-action-foreground aria-pressed:hover:bg-message-action-hover"
-        onClick={props.onToggleCaveman}
-      >
-        {gt`Caveman`}
-      </ComposerControl>
-      <ComposerControl
-        size={controlSize}
         aria-pressed={props.build3dEnabled}
         aria-label={gt`3D Build: interactive 3D CAD workspace for this chat`}
         className="aria-pressed:bg-message-action aria-pressed:text-message-action-foreground aria-pressed:hover:bg-message-action-hover"
@@ -287,6 +278,15 @@ export function ComposerControlsBar(props: {
       >
         <BoxIcon className="size-3.5 shrink-0" />
         {gt`3D Build`}
+      </ComposerControl>
+      <ComposerControl
+        size={controlSize}
+        aria-pressed={props.cavemanEnabled}
+        aria-label={gt`Caveman: shorter replies in this chat`}
+        className="aria-pressed:bg-message-action aria-pressed:text-message-action-foreground aria-pressed:hover:bg-message-action-hover"
+        onClick={props.onToggleCaveman}
+      >
+        {gt`Caveman`}
       </ComposerControl>
       {composerModelPicker}
 
