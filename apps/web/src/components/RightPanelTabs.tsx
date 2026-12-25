@@ -46,6 +46,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import {
   Bot,
+  BoxIcon,
   CircleDotIcon,
   Smartphone,
   ChevronDown,
@@ -624,6 +625,8 @@ function surfaceTitle(
       return resolve(msg("Diff"));
     case "files":
       return resolve(msg("Files"));
+    case "build-3d":
+      return resolve(msg("3D Build"));
     case "file":
       return surface.relativePath.slice(
         Math.max(surface.relativePath.lastIndexOf("/"), surface.relativePath.lastIndexOf("\\")) + 1,
@@ -714,6 +717,8 @@ function SurfaceIcon({
       return <PreviewFavicon capturedUrl={previewCapturedUrl} url={previewUrl} />;
     case "diff":
       return <FileDiff className="size-3 shrink-0" />;
+    case "build-3d":
+      return <BoxIcon className="size-3 shrink-0" />;
     case "files":
       return <Files className="size-3 shrink-0" />;
     case "file":

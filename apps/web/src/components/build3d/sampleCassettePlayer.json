@@ -1,0 +1,277 @@
+{
+  "title": "Pocket Cassette Player",
+  "summary": "Original 3D-printed moving pocket cassette player with spring-return transport keys, hinged cassette door, and spinning tape hubs.",
+  "units": "mm",
+  "fabrication": "3d-print",
+  "parts": [
+    {
+      "id": "main-chassis",
+      "name": "Main Cream Chassis",
+      "group": "Body",
+      "shape": "box",
+      "size": [92, 118, 32],
+      "bevel": 4,
+      "position": [0, 59, 0],
+      "color": "#e6dec8",
+      "material": "pla"
+    },
+    {
+      "id": "front-faceplate",
+      "name": "Teal Front Faceplate",
+      "group": "Body",
+      "shape": "box",
+      "size": [82, 108, 4],
+      "bevel": 2.5,
+      "position": [0, 58, 15.5],
+      "color": "#226f7a",
+      "material": "matte",
+      "label": "MIXTAPE"
+    },
+    {
+      "id": "cassette-door",
+      "name": "Hinged Cassette Door",
+      "group": "Cassette Bay",
+      "shape": "box",
+      "size": [64, 62, 3],
+      "bevel": 2,
+      "position": [0, 66, 17.8],
+      "color": "#99adb3",
+      "material": "glass",
+      "opacity": 0.55,
+      "motion": {
+        "type": "hinge",
+        "axis": [1, 0, 0],
+        "pivot": [0, 35, 17.8],
+        "minDeg": 0,
+        "maxDeg": 58,
+        "label": "Open Cassette Door"
+      },
+      "stress": {
+        "loadFactor": 0.65,
+        "note": "Bottom living-hinge pin carries door opening torque"
+      }
+    },
+    {
+      "id": "door-latch",
+      "name": "Top Door Latch",
+      "group": "Cassette Bay",
+      "shape": "box",
+      "size": [22, 4, 5],
+      "bevel": 0.8,
+      "position": [0, 113, 15.5],
+      "color": "#1b5861",
+      "material": "pla"
+    },
+    {
+      "id": "reel-left",
+      "name": "Left Tape Hub",
+      "group": "Cassette Bay",
+      "shape": "tube",
+      "size": [18, 18, 5],
+      "innerRadius": 4,
+      "position": [-15, 66, 13.5],
+      "color": "#2b2f33",
+      "material": "matte",
+      "motion": {
+        "type": "spin",
+        "axis": [0, 0, 1],
+        "rpm": 36,
+        "label": "Spin Left Reel"
+      }
+    },
+    {
+      "id": "reel-right",
+      "name": "Right Tape Hub",
+      "group": "Cassette Bay",
+      "shape": "tube",
+      "size": [18, 18, 5],
+      "innerRadius": 4,
+      "position": [15, 66, 13.5],
+      "color": "#2b2f33",
+      "material": "matte",
+      "motion": {
+        "type": "spin",
+        "axis": [0, 0, 1],
+        "rpm": 36,
+        "label": "Spin Right Reel"
+      }
+    },
+    {
+      "id": "btn-rew",
+      "name": "Rewind Button",
+      "group": "Transport Keys",
+      "shape": "box",
+      "size": [14, 14, 15],
+      "bevel": 1.5,
+      "position": [-27, 122, 1],
+      "color": "#e26735",
+      "material": "pla",
+      "label": "◄◄",
+      "motion": {
+        "type": "slide",
+        "axis": [0, -1, 0],
+        "distance": 5,
+        "springBack": true,
+        "label": "Press Rewind"
+      },
+      "stress": {
+        "loadFactor": 0.55,
+        "note": "Key stem sees repeated axial press cycles"
+      }
+    },
+    {
+      "id": "btn-play",
+      "name": "Play Button",
+      "group": "Transport Keys",
+      "shape": "box",
+      "size": [14, 14, 15],
+      "bevel": 1.5,
+      "position": [-11, 122, 1],
+      "color": "#e26735",
+      "material": "pla",
+      "label": "▶",
+      "motion": {
+        "type": "slide",
+        "axis": [0, -1, 0],
+        "distance": 5,
+        "springBack": true,
+        "label": "Press Play"
+      },
+      "stress": {
+        "loadFactor": 0.6,
+        "note": "Primary latch button stem"
+      }
+    },
+    {
+      "id": "btn-ff",
+      "name": "Fast-Forward Button",
+      "group": "Transport Keys",
+      "shape": "box",
+      "size": [14, 14, 15],
+      "bevel": 1.5,
+      "position": [5, 122, 1],
+      "color": "#e26735",
+      "material": "pla",
+      "label": "►►",
+      "motion": {
+        "type": "slide",
+        "axis": [0, -1, 0],
+        "distance": 5,
+        "springBack": true,
+        "label": "Press Fast-Forward"
+      }
+    },
+    {
+      "id": "btn-stop",
+      "name": "Stop / Eject Button",
+      "group": "Transport Keys",
+      "shape": "box",
+      "size": [14, 14, 15],
+      "bevel": 1.5,
+      "position": [21, 122, 1],
+      "color": "#e26735",
+      "material": "pla",
+      "label": "■",
+      "motion": {
+        "type": "slide",
+        "axis": [0, -1, 0],
+        "distance": 5,
+        "springBack": true,
+        "label": "Press Stop"
+      }
+    },
+    {
+      "id": "audio-jack",
+      "name": "3.5mm Headphone Jack Collar",
+      "group": "Hardware",
+      "shape": "tube",
+      "size": [9, 9, 5],
+      "innerRadius": 2.2,
+      "position": [36, 119.5, 1],
+      "rotation": [90, 0, 0],
+      "color": "#c7a85b",
+      "material": "brass"
+    },
+    {
+      "id": "volume-wheel",
+      "name": "Side Volume Thumbwheel",
+      "group": "Controls",
+      "shape": "cylinder",
+      "size": [16, 4, 16],
+      "position": [46, 86, 0],
+      "rotation": [0, 0, 90],
+      "color": "#2b2f33",
+      "material": "rubber",
+      "motion": {
+        "type": "spin",
+        "axis": [1, 0, 0],
+        "rpm": 20,
+        "label": "Roll Volume Wheel"
+      }
+    },
+    {
+      "id": "speaker-slat-1",
+      "name": "Lower Grille Slat 1",
+      "group": "Body",
+      "shape": "box",
+      "size": [26, 2, 1.5],
+      "bevel": 0.4,
+      "position": [18, 24, 17.6],
+      "color": "#154952",
+      "material": "matte"
+    },
+    {
+      "id": "speaker-slat-2",
+      "name": "Lower Grille Slat 2",
+      "group": "Body",
+      "shape": "box",
+      "size": [26, 2, 1.5],
+      "bevel": 0.4,
+      "position": [18, 20, 17.6],
+      "color": "#154952",
+      "material": "matte"
+    },
+    {
+      "id": "speaker-slat-3",
+      "name": "Lower Grille Slat 3",
+      "group": "Body",
+      "shape": "box",
+      "size": [26, 2, 1.5],
+      "bevel": 0.4,
+      "position": [18, 16, 17.6],
+      "color": "#154952",
+      "material": "matte"
+    }
+  ],
+  "build": {
+    "recommendedPrinter": "Bambu Lab A1 / Prusa MK4 (180x180mm+ bed)",
+    "hardware": [
+      "4x 0.5x5x12mm compression springs (transport buttons)",
+      "2x M2x10mm hinge pins (cassette door)",
+      "1x 2mm clear acrylic sheet 62x60mm (optional real window)"
+    ],
+    "notes": "Print chassis upright or back-down at 0.20mm layer height, 3 perimeters, 15% gyroid infill. Print buttons in contrasting orange PLA with 0.2mm clearance.",
+    "steps": [
+      {
+        "title": "Print main chassis and faceplate",
+        "detail": "Print the cream main chassis back-face down with tree supports only under the button bay. Snap or glue the teal faceplate into the front recess.",
+        "partIds": ["main-chassis", "front-faceplate", "door-latch"]
+      },
+      {
+        "title": "Install tape hubs and volume wheel",
+        "detail": "Press-fit both tape hubs onto the cassette bay bosses and drop the knurled volume thumbwheel into the right-side slot.",
+        "partIds": ["reel-left", "reel-right", "volume-wheel"]
+      },
+      {
+        "title": "Assemble transport buttons",
+        "detail": "Drop the four compression springs into the top key pockets and snap the Rewind, Play, Fast-Forward, and Stop keys into place.",
+        "partIds": ["btn-rew", "btn-play", "btn-ff", "btn-stop", "audio-jack"]
+      },
+      {
+        "title": "Hinge the cassette door",
+        "detail": "Align the bottom hinge knuckles of the cassette door with the chassis bosses and slide in the two M2 hinge pins.",
+        "partIds": ["cassette-door"]
+      }
+    ]
+  }
+}

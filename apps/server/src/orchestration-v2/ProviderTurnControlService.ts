@@ -474,6 +474,7 @@ export const layer: Layer.Layer<
                     }),
                     message.context?.replyStyle,
                     message.context?.windowFrame,
+                    message.context?.build3d,
                   ),
                 ),
                 attachments: message.attachments,

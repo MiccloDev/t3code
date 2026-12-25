@@ -101,6 +101,7 @@ const queuedRunEdits = makeQueuedRunEditStore<EditingQueuedRun>({
 
 interface QueuedRunEditContent {
   readonly replyStyle?: OrchestrationMessageContext["replyStyle"];
+  readonly build3d?: OrchestrationMessageContext["build3d"];
   readonly modelSelection: ModelSelection;
   readonly prompt: string;
   readonly images: ReadonlyArray<ComposerImageAttachment>;
@@ -182,6 +183,7 @@ async function submitQueuedRunEdit(input: {
         })),
       })?.records ?? [];
     const replyStyle = content.replyStyle ?? editing.context?.replyStyle;
+    const build3d = content.build3d ?? editing.context?.build3d;
     const result = await input.editQueuedRun({
       environmentId,
       input: {
@@ -195,6 +197,7 @@ async function submitQueuedRunEdit(input: {
           context: {
             version: 1,
             ...(replyStyle === undefined ? {} : { replyStyle }),
+            ...(build3d ? { build3d: true } : {}),
             records: [
               ...new Map(
                 [...keptRecords, ...newRecords].map(

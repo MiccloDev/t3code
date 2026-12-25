@@ -3,7 +3,7 @@ import type { PromptUltrathink } from "./TraitsPicker";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { type AppModelOption } from "../../modelSelection";
 import { useGT, useMessages } from "gt-react";
-import { CircleAlertIcon } from "lucide-react";
+import { BoxIcon, CircleAlertIcon } from "lucide-react";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
 import { ComposerControl } from "./ComposerControl";
 import {
@@ -48,6 +48,8 @@ export function ComposerControlsBar(props: {
   draftId: ChatComposerProps["draftId"];
   cavemanEnabled: boolean;
   onToggleCaveman: () => void;
+  build3dEnabled: boolean;
+  onToggleBuild3d: () => void;
   selectedProvider: ProviderDriverKind;
   selectedInstanceId: ProviderInstanceId;
   selectedModel: string;
@@ -275,6 +277,16 @@ export function ComposerControlsBar(props: {
         onClick={props.onToggleCaveman}
       >
         {gt`Caveman`}
+      </ComposerControl>
+      <ComposerControl
+        size={controlSize}
+        aria-pressed={props.build3dEnabled}
+        aria-label={gt`3D Build: interactive 3D CAD workspace for this chat`}
+        className="aria-pressed:bg-message-action aria-pressed:text-message-action-foreground aria-pressed:hover:bg-message-action-hover"
+        onClick={props.onToggleBuild3d}
+      >
+        <BoxIcon className="size-3.5 shrink-0" />
+        {gt`3D Build`}
       </ComposerControl>
       {composerModelPicker}
 

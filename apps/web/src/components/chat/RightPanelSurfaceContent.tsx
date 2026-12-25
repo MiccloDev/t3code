@@ -12,6 +12,7 @@ import type {
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { lazy, Suspense } from "react";
+import type { Build3DRevision } from "../build3d/build3dSchema";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
@@ -37,6 +38,9 @@ const DevicePanel = lazy(() =>
   import("../device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
 );
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
+const Build3DPanel = lazy(() =>
+  import("../build3d/Build3DPanel").then((module) => ({ default: module.Build3DPanel })),
+);
 
 type RightPanelTerminalProps = Omit<
   PersistentThreadTerminalPanelProps,
@@ -85,6 +89,11 @@ export function RightPanelSurfaceContent(props: {
   readonly pullRequest: RightPanelPullRequestProps;
   readonly issuesSupported: boolean;
   readonly files: RightPanelFileProps;
+  readonly build3d?: {
+    readonly revisions: ReadonlyArray<Build3DRevision>;
+    readonly isAgentWorking: boolean;
+    readonly onRequestPartChange?: (promptPrefix: string) => void;
+  };
   readonly sideChatParentPanel: SideChatParentPanel;
 }) {
   const { surface, threadRef, visible, onCloseSurface } = props;
@@ -122,6 +131,17 @@ export function RightPanelSurfaceContent(props: {
             composerDraftTarget={props.composerDraftTarget}
             workspaceMutationId={props.workspaceRevision}
             visible={visible}
+          />
+        </Suspense>
+      );
+    case "build-3d":
+      return (
+        <Suspense fallback={null}>
+          <Build3DPanel
+            key={scopedThreadKey(threadRef)}
+            revisions={props.build3d?.revisions ?? []}
+            isAgentWorking={props.build3d?.isAgentWorking ?? false}
+            onRequestPartChange={props.build3d?.onRequestPartChange}
           />
         </Suspense>
       );

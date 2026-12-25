@@ -428,6 +428,7 @@ import { observeResize } from "~/lib/observeResize";
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
+import { extractBuild3DRevisions } from "./build3d/build3dSchema";
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
@@ -494,6 +495,7 @@ type ChatViewProps =
 
 const DismissedFallbackWindowSchema = Schema.NullOr(Schema.String);
 const StoredReplyStyle = Schema.NullOr(Schema.Literals(["normal", "concise"]));
+const StoredBuild3d = Schema.Boolean;
 
 const ignoreComposerFocus = () => {};
 
@@ -582,6 +584,11 @@ export default function ChatView(props: ChatViewProps) {
     `t3.chat.caveman:${routeThreadKey}`,
     null,
     StoredReplyStyle,
+  );
+  const [build3dEnabled, setBuild3dEnabled] = useLocalStorage(
+    `t3.chat.build3d:${routeThreadKey}`,
+    false,
+    StoredBuild3d,
   );
   const currentRouteThreadKeyRef = useRef<string | null>(routeThreadKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed route thread key to a ref that async handlers check before applying results
@@ -780,6 +787,17 @@ export default function ChatView(props: ChatViewProps) {
     return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
   });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
+  const handleRequestBuild3dPartChangeStable = useStableCallback((promptPrefix: string) => {
+    setComposerDraftPrompt(composerDraftTarget, promptPrefix);
+    composerRef.current?.focusAtEnd();
+  });
+  const handleToggleBuild3dStable = useStableCallback(() => {
+    const next = !build3dEnabled;
+    setBuild3dEnabled(next);
+    if (next) {
+      useRightPanelStore.getState().open(routeThreadRef, "build-3d");
+    }
+  });
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const composerImagesRef = useRef<ComposerImageAttachment[]>([]);
   const composerFilesRef = useRef<ComposerFileAttachment[]>([]);
@@ -3305,6 +3323,7 @@ export default function ChatView(props: ChatViewProps) {
   });
   const { onSend, captureDetachedSend } = useComposerSend({
     replyStyle: replyStyle ?? undefined,
+    build3d: build3dEnabled || undefined,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,
@@ -3628,6 +3647,8 @@ export default function ChatView(props: ChatViewProps) {
     return embedded ? null : <NoActiveThreadState />;
   }
 
+  const build3dRevisions = extractBuild3DRevisions(serverProjection?.messages ?? []);
+
   const rightPanelContent = activeThreadRef ? (
     <RightPanelSurfaceContent
       surface={renderedRightPanelSurface}
@@ -3679,6 +3700,11 @@ export default function ChatView(props: ChatViewProps) {
         pendingSurfaceIds: pendingFileSurfaceIds,
         onOpenFile: openFileSurfaceStable,
         onPendingChange: handleFilePendingChangeStable,
+      }}
+      build3d={{
+        revisions: build3dRevisions,
+        isAgentWorking: isWorking,
+        onRequestPartChange: handleRequestBuild3dPartChangeStable,
       }}
     />
   ) : null;
@@ -4123,6 +4149,8 @@ export default function ChatView(props: ChatViewProps) {
                                 onToggleCaveman={() =>
                                   setReplyStyle(replyStyle === "concise" ? "normal" : "concise")
                                 }
+                                build3dEnabled={build3dEnabled}
+                                onToggleBuild3d={handleToggleBuild3dStable}
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}
                                 sideChatAvailable={sideChat.available}
                                 sideChatDisabledReason={sideChatDisabledReason}

@@ -269,6 +269,7 @@ interface ComposerSendInput {
   readonly panelAnimationDurationMs: number;
   readonly keepFullHistory: boolean;
   readonly replyStyle: ChatReplyStyle | undefined;
+  readonly build3d?: boolean | undefined;
   /** `/clear` can arm a fresh session on this thread. */
   readonly freshSessionAvailable: boolean;
   readonly resumeCompactionTokens: number | null;
@@ -361,6 +362,7 @@ export function useComposerSend(input: ComposerSendInput) {
     feedbackUploadsInFlightRef,
     queuedRunEdit,
     replyStyle,
+    build3d,
     isRevertingCheckpoint,
     threadDetailLoading,
     activeEnvironmentUnavailable,
@@ -408,10 +410,14 @@ export function useComposerSend(input: ComposerSendInput) {
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
-  const withReplyStyle = (context: OrchestrationMessageContext | undefined) =>
-    replyStyle === undefined
-      ? context
-      : { ...(context ?? { version: 1 as const, records: [] }), replyStyle };
+  const withReplyStyle = (context: OrchestrationMessageContext | undefined) => {
+    if (replyStyle === undefined && !build3d) return context;
+    return {
+      ...(context ?? { version: 1 as const, records: [] }),
+      ...(replyStyle === undefined ? {} : { replyStyle }),
+      ...(build3d ? { build3d: true } : {}),
+    };
+  };
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
@@ -877,6 +883,7 @@ export function useComposerSend(input: ComposerSendInput) {
         {
           modelSelection: ctxSelectedModelSelection,
           replyStyle,
+          build3d,
           prompt: promptForSend,
           images: composerImages,
           files: composerFiles,

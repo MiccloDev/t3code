@@ -850,6 +850,7 @@ export const layer: Layer.Layer<
           expandAssistantCitationsForProvider(providerMessage.text),
           providerMessage.context?.replyStyle,
           providerMessage.context?.windowFrame,
+          providerMessage.context?.build3d,
         ).length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
       ) {
         yield* settleRunBeforeStart({
@@ -1377,6 +1378,7 @@ export const layer: Layer.Layer<
           }),
           providerMessage.context?.replyStyle,
           providerMessage.context?.windowFrame,
+          providerMessage.context?.build3d,
         ),
       );
       const slashCommand = isSlashCommandMessage(providerMessage);

@@ -450,6 +450,8 @@ export interface ChatComposerProps {
   keepFullHistory: boolean;
   cavemanEnabled: boolean;
   onToggleCaveman: () => void;
+  build3dEnabled: boolean;
+  onToggleBuild3d: () => void;
   onToggleKeepFullHistory: () => void;
   onUsageLimitsCommand?: (() => void) | undefined;
   sideChatAvailable?: boolean;
@@ -2844,6 +2846,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         routeThreadRef={routeThreadRef}
         cavemanEnabled={props.cavemanEnabled}
         onToggleCaveman={props.onToggleCaveman}
+        build3dEnabled={props.build3dEnabled}
+        onToggleBuild3d={props.onToggleBuild3d}
         draftId={typeof composerDraftTarget === "string" ? composerDraftTarget : draftId}
         selectedProvider={selectedProvider}
         selectedInstanceId={selectedInstanceId}
