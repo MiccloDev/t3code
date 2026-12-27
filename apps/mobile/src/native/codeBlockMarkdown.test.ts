@@ -15,6 +15,10 @@ describe("fencedCodeMarkdown", () => {
 describe("codeFenceRenderer", () => {
   it.each([
     ["mermaid", true, { kind: "mermaid" }],
+    ["t3-3d", true, { kind: "build3d", language: "t3-3d" }],
+    ["3d-build", true, { kind: "build3d", language: "3d-build" }],
+    ["t3-cad", true, { kind: "build3d", language: "t3-cad" }],
+    ["T3-CAD", true, { kind: "build3d", language: "t3-cad" }],
     ["math", true, { kind: "math" }],
     ["math", false, { kind: "native" }],
     ["kotlin", true, { kind: "highlight", language: "kotlin" }],

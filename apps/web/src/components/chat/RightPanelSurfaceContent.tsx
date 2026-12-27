@@ -90,9 +90,13 @@ export function RightPanelSurfaceContent(props: {
   readonly issuesSupported: boolean;
   readonly files: RightPanelFileProps;
   readonly build3d?: {
+    readonly threadKey?: string | undefined;
     readonly revisions: ReadonlyArray<Build3DRevision>;
     readonly isAgentWorking: boolean;
-    readonly onRequestPartChange?: (promptPrefix: string) => void;
+    readonly onRequestPartChange?: (
+      promptPrefix: string,
+      snapshot?: { readonly blob: Blob; readonly filename: string } | null,
+    ) => void;
   };
   readonly sideChatParentPanel: SideChatParentPanel;
 }) {
@@ -139,6 +143,7 @@ export function RightPanelSurfaceContent(props: {
         <Suspense fallback={null}>
           <Build3DPanel
             key={scopedThreadKey(threadRef)}
+            threadKey={props.build3d?.threadKey ?? scopedThreadKey(threadRef)}
             revisions={props.build3d?.revisions ?? []}
             isAgentWorking={props.build3d?.isAgentWorking ?? false}
             onRequestPartChange={props.build3d?.onRequestPartChange}

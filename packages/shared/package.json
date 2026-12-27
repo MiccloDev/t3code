@@ -706,6 +706,26 @@
     "./assistantInsights": {
       "types": "./src/assistantInsights.ts",
       "import": "./src/assistantInsights.ts"
+    },
+    "./build3d": {
+      "types": "./src/build3d.ts",
+      "import": "./src/build3d.ts"
+    },
+    "./build3dManifold": {
+      "types": "./src/build3dManifold.ts",
+      "import": "./src/build3dManifold.ts"
+    },
+    "./build3dAnalysis": {
+      "types": "./src/build3dAnalysis.ts",
+      "import": "./src/build3dAnalysis.ts"
+    },
+    "./build3dGcode": {
+      "types": "./src/build3dGcode.ts",
+      "import": "./src/build3dGcode.ts"
+    },
+    "./build3dOcct": {
+      "types": "./src/build3dOcct.ts",
+      "import": "./src/build3dOcct.ts"
     }
   },
   "scripts": {
@@ -721,6 +741,7 @@
     "get-east-asian-width": "^1.6.0",
     "gt-i18n": "2.0.0-samsara.15",
     "hast-util-sanitize": "^5.0.2",
+    "manifold-3d": "^4.0.0",
     "mdast-util-directive": "catalog:",
     "mdast-util-to-hast": "^13.2.1",
     "micromark-extension-directive": "catalog:",
@@ -736,6 +757,8 @@
     "remark-math": "6.0.0",
     "remark-parse": "catalog:",
     "remark-rehype": "catalog:",
+    "replicad": "^1.2.2",
+    "replicad-opencascadejs": "^1.2.1",
     "unified": "catalog:",
     "yaml": "catalog:"
   },

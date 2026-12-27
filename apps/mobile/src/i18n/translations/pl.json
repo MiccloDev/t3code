@@ -13860,5 +13860,38 @@
   "9ed416604a3e6a5f": "Historia rozmowy zostanie w wątku. Pliki pozostaną w bieżącym folderze.",
   "6837963e9a802a65": "Bieżący folder",
   "80db39137bd777cc": "Oczekujące",
-  "d614957eb11b037c": "Przenieś do oczekujących"
+  "d614957eb11b037c": "Przenieś do oczekujących",
+  "947cf314c2aaa189": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Previewed ", ["count"], " 3D build"],
+        "other": ["Previewed ", ["count"], " 3D builds"]
+      }
+    ]
+  ],
+  "24573f5d55e4ec44": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to preview ", ["count"], " 3D build"],
+        "other": ["Tried to preview ", ["count"], " 3D builds"]
+      }
+    ]
+  ],
+  "b062a7aa4861a6dc": "Iso",
+  "1f45417933ec1504": "Front",
+  "5364588a4fd2b5ea": "Side",
+  "69e96dad1074204d": "Top",
+  "2762947986a7de17": "3D Build",
+  "d0ae948c38574fdf": "3D Build · Manifold CAD",
+  "10864dfb5c5e855c": "Show 3D preview",
+  "afcc92f0dd207ce2": [["count"], " parts"],
+  "317b93911e3f8d0f": "DFM OK",
+  "06da0a32f44c91b4": [["count"], " checks"],
+  "aea4a649a141faa6": [["width"], "×", ["depth"], "×", ["height"], " mm"],
+  "53ae11ac35051433": ["+", ["count"], " more"],
+  "37bcafbe1f4a8601": "Parametric Manifold/OpenCASCADE CAD script. Open this thread on T3 Code web or desktop for full 3D path-traced studio, STEP, and G-Code export."
 }

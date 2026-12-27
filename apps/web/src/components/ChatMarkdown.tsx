@@ -1918,10 +1918,11 @@ const CHAT_MARKDOWN_COMPONENTS = {
         </Suspense>
       </RenderErrorBoundary>
     );
-    if (language === "t3-3d" || language === "3d-build") {
+    if (language === "t3-3d" || language === "3d-build" || language === "t3-cad") {
       return (
         <Build3DArtifactCard
           code={codeBlock.code}
+          language={language}
           isStreaming={isStreaming && !isClosedCodeFence(node, text, codeBlock.code)}
           onOpenWorkspace={
             threadRef ? () => useRightPanelStore.getState().open(threadRef, "build-3d") : undefined

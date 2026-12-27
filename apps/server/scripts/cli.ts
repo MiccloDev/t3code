@@ -90,6 +90,21 @@ const buildCmd = Command.make(
         }),
       );
 
+      const manifoldWasmSrc = path.join(
+        repoRoot,
+        "packages/shared/node_modules/manifold-3d/manifold.wasm",
+      );
+      if (yield* fs.exists(manifoldWasmSrc)) {
+        yield* fs.copyFile(manifoldWasmSrc, path.join(serverDir, "dist/manifold.wasm"));
+      }
+      const occtWasmSrc = path.join(
+        repoRoot,
+        "packages/shared/node_modules/replicad-opencascadejs/dist/replicad_single.wasm",
+      );
+      if (yield* fs.exists(occtWasmSrc)) {
+        yield* fs.copyFile(occtWasmSrc, path.join(serverDir, "dist/replicad_single.wasm"));
+      }
+
       const webDist = path.join(repoRoot, "apps/web/dist");
       const clientTarget = path.join(serverDir, "dist/client");
 

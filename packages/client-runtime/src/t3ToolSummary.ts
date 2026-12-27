@@ -1106,6 +1106,29 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "build3d-preview": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Previewed ${{ count }} 3D build`,
+                other: part`Previewed ${{ count }} 3D builds`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to preview ${{ count }} 3D build`,
+                other: part`Tried to preview ${{ count }} 3D builds`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "html-render": {
       const count = selected.length;
       label = done

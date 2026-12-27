@@ -20,6 +20,7 @@ import {
   type SelectionCopyEvent,
   type TextSelectionMenuConfig,
 } from "react-native-enriched-markdown";
+import { Build3DCodeBlock } from "./Build3DCodeBlock";
 import { codeFenceRenderer } from "./codeBlockMarkdown";
 import { HighlightedCodeBlock } from "./HighlightedCodeBlock";
 import { MermaidCodeBlock } from "./MermaidCodeBlock";
@@ -195,6 +196,11 @@ function codeBlockElement(
   if (renderer.kind === "mermaid") {
     return block.isComplete ? (
       <MermaidCodeBlock code={block.code} textStyle={textStyle} />
+    ) : undefined;
+  }
+  if (renderer.kind === "build3d") {
+    return block.isComplete ? (
+      <Build3DCodeBlock code={block.code} language={renderer.language} textStyle={textStyle} />
     ) : undefined;
   }
   if (renderer.kind === "math") {

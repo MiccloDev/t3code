@@ -40,14 +40,18 @@ export function fencedCodeMarkdown(code: string, language: string): string {
 type CodeFenceRenderer =
   | { readonly kind: "mermaid" }
   | { readonly kind: "math" }
+  | { readonly kind: "build3d"; readonly language: string }
   | { readonly kind: "highlight"; readonly language: string }
   | { readonly kind: "native" };
 
-/** Mermaid and math fences first: highlights knows `mermaid` too, and would claim it as code. */
+/** Mermaid, 3D Build, and math fences first: highlights knows `mermaid` too, and would claim it as code. */
 export function codeFenceRenderer(fence: string, mathRenderingEnabled: boolean): CodeFenceRenderer {
+  const name = fence.toLowerCase();
   if (fence === "mermaid") return { kind: "mermaid" };
   if (fence === "math" && mathRenderingEnabled) return { kind: "math" };
-  const name = fence.toLowerCase();
+  if (name === "t3-3d" || name === "3d-build" || name === "t3-cad") {
+    return { kind: "build3d", language: name };
+  }
   if (NATIVE_HIGHLIGHT_FENCES.has(name)) return { kind: "native" };
   const language = resolveHighlightLanguage({ language: name });
   return language === "text" ? { kind: "native" } : { kind: "highlight", language };

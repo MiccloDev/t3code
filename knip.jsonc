@@ -166,6 +166,11 @@
       // These workspace packages are private to this monorepo.
       "includeEntryExports": true,
     },
+    "packages/shared": {
+      "includeEntryExports": true,
+      // build3dOcct.ts imports OpenCASCADE through a variable, which knip cannot trace.
+      "ignoreDependencies": ["replicad", "replicad-opencascadejs"],
+    },
     "packages/effect-acp": {
       "includeEntryExports": true,
       "entry": ["test/fixtures/*.ts"],

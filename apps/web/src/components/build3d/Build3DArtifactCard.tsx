@@ -1,19 +1,40 @@
 import { useGT } from "gt-react";
-import { BoxIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
+import {
+  AlertTriangleIcon,
+  BoxIcon,
+  CheckCircle2Icon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ExternalLinkIcon,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { computeSpecMetrics } from "./build3dGeometry";
-import { parseBuild3DSpec } from "./build3dSchema";
+import {
+  extractCadScriptMetadata,
+  parseBuild3DSpec,
+  parsePartialBuild3DSpec,
+  validateBuild3DSpec,
+} from "./build3dSchema";
 
 export function Build3DArtifactCard(props: {
   readonly code: string;
+  readonly language?: string | undefined;
   readonly isStreaming: boolean;
   readonly onOpenWorkspace?: (() => void) | undefined;
   readonly children: ReactNode;
 }) {
   const gt = useGT();
   const [showSource, setShowSource] = useState(false);
-  const spec = parseBuild3DSpec(props.code);
+  const isCad = props.language === "t3-cad";
+  const cadMeta = isCad ? extractCadScriptMetadata(props.code) : null;
+  const spec = isCad
+    ? null
+    : props.isStreaming
+      ? parsePartialBuild3DSpec(props.code)
+      : parseBuild3DSpec(props.code);
   const metrics = spec ? computeSpecMetrics(spec) : null;
+  const validation = spec && !props.isStreaming ? validateBuild3DSpec(spec) : null;
+  const issueCount = validation ? validation.diagnostics.length : 0;
 
   return (
     <div className="my-2 overflow-hidden rounded-xl border border-border bg-card">
@@ -27,15 +48,48 @@ export function Build3DArtifactCard(props: {
             <BoxIcon className="size-4.5" />
           </div>
           <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-semibold text-foreground">
-              {spec ? spec.title : props.isStreaming ? gt`Building 3D model...` : gt`3D Build`}
+            <div className="flex items-center gap-2">
+              <span className="truncate text-sm font-semibold text-foreground">
+                {cadMeta
+                  ? cadMeta.title
+                  : spec
+                    ? spec.title
+                    : props.isStreaming
+                      ? gt`Building 3D model...`
+                      : gt`3D Build`}
+              </span>
+              {isCad ? (
+                <span className="inline-flex shrink-0 items-center rounded-full bg-primary/15 px-1.5 py-0.5 text-3xs font-medium text-primary">
+                  {gt`Manifold CAD`}
+                </span>
+              ) : validation ? (
+                issueCount === 0 ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success/10 px-1.5 py-0.5 text-3xs font-medium text-success">
+                    <CheckCircle2Icon className="size-3" />
+                    {gt`DFM OK`}
+                  </span>
+                ) : (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning/15 px-1.5 py-0.5 text-3xs font-medium text-warning">
+                    <AlertTriangleIcon className="size-3" />
+                    {gt`${{ count: issueCount }} checks`}
+                  </span>
+                )
+              ) : null}
             </div>
             <div className="truncate text-xs text-muted-foreground">
-              {spec && metrics
-                ? gt`3D Builds · ${{ parts: spec.parts.length }} parts · ${{ width: Math.round(metrics.widthMm) }}×${{ depth: Math.round(metrics.depthMm) }}×${{ height: Math.round(metrics.heightMm) }} mm`
-                : props.isStreaming
-                  ? gt`3D Builds · Generating geometry...`
-                  : gt`3D Builds`}
+              {cadMeta
+                ? props.isStreaming
+                  ? gt`3D Builds · Streaming parametric CAD...`
+                  : cadMeta.approxPartCount > 0
+                    ? gt`3D Builds · ${{ parts: cadMeta.approxPartCount }} CAD parts · Watertight Manifold`
+                    : gt`3D Builds · Watertight Manifold CAD`
+                : spec && metrics
+                  ? props.isStreaming
+                    ? gt`3D Builds · Streaming ${{ parts: spec.parts.length }} parts...`
+                    : gt`3D Builds · ${{ parts: spec.parts.length }} parts · ${{ width: Math.round(metrics.widthMm) }}×${{ depth: Math.round(metrics.depthMm) }}×${{ height: Math.round(metrics.heightMm) }} mm`
+                  : props.isStreaming
+                    ? gt`3D Builds · Generating geometry...`
+                    : gt`3D Builds`}
             </div>
           </div>
         </button>
@@ -54,7 +108,7 @@ export function Build3DArtifactCard(props: {
           <button
             type="button"
             onClick={() => setShowSource((prev) => !prev)}
-            aria-label={showSource ? gt`Hide 3D spec JSON` : gt`Show 3D spec JSON`}
+            aria-label={showSource ? gt`Hide 3D spec source` : gt`Show 3D spec source`}
             className="inline-flex items-center gap-0.5 rounded-md border border-border bg-background px-2 py-1 text-2xs text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             {showSource ? (
@@ -62,7 +116,7 @@ export function Build3DArtifactCard(props: {
             ) : (
               <ChevronRightIcon className="size-3" />
             )}
-            {gt`Spec`}
+            {isCad ? gt`Code` : gt`Spec`}
           </button>
         </div>
       </div>

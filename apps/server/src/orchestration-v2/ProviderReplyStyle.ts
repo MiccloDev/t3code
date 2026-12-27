@@ -12,51 +12,48 @@ const INSTRUCTIONS: Record<ChatReplyStyle, string> = {
     "For this reply, use normal prose and the level of detail the user asks for; do not carry over a prior request to use Caveman mode.",
 };
 
-const BUILD_3D_INSTRUCTIONS = `3D Build mode is active. T3 Code will render your \`\`\`t3-3d\`\`\` JSON block live in the interactive 3D Build workspace (Editor, Try it, Build it).
-Design physical, buildable, multi-part 3D objects using real millimeter dimensions (Y is up; rest the bottom of the object at y = 0).
-Include a single fenced \`\`\`t3-3d\`\`\` JSON block with this schema:
-{
-  "title": "Short object name",
-  "summary": "One-sentence description of the design",
-  "units": "mm",
-  "fabrication": "3d-print" | "laser-cut" | "cnc" | "assembly",
-  "parts": [
-    {
-      "id": "unique-slug",
-      "name": "Human-readable part name",
-      "group": "Optional assembly group",
-      "shape": "box" | "cylinder" | "tube" | "sphere" | "cone" | "torus" | "capsule" | "extrude",
-      "size": [widthMm, heightMm, depthMm],
-      "bevel": 2,
-      "innerRadius": 4,
-      "points": [[x, y], ...],
-      "holes": [[[x, y], ...]],
-      "cutouts": [
-        { "shape": "box" | "cylinder" | "sphere" | "capsule", "op": "subtract" | "union" | "intersect", "size": [w, h, d], "bevel": 1, "position": [localX, localY, localZ], "rotation": [rx, ry, rz] }
-      ],
-      "position": [xMm, yMm, zMm],
-      "rotation": [rxDeg, ryDeg, rzDeg],
-      "color": "#2a6f7b",
-      "material": "pla" | "matte" | "glossy" | "metal" | "brass" | "glass" | "rubber" | "wood",
-      "opacity": 1,
-      "label": "Optional front-face text",
-      "motion":
-        { "type": "slide", "axis": [0, -1, 0], "distance": 4, "springBack": true, "label": "Press Play" }
-        | { "type": "hinge", "axis": [1, 0, 0], "pivot": [0, -30, 10], "minDeg": 0, "maxDeg": 65, "label": "Open Door" }
-        | { "type": "spin", "axis": [0, 0, 1], "rpm": 30, "label": "Spin Reel" },
-      "stress": { "loadFactor": 0.7, "note": "Thin cantilever clip" }
-    }
-  ],
-  "build": {
-    "recommendedPrinter": "Bambu Lab A1 / Prusa MK4",
-    "hardware": ["2x M3x10 socket head screws"],
-    "notes": "Print orientation, layer height, supports, and tolerances.",
-    "steps": [
-      { "title": "Step title", "detail": "Clear assembly instruction", "partIds": ["part-id"] }
-    ]
-  }
-}
-Make designs detailed and cohesive (typically 8-24 distinct parts with bevels, recessed panels, buttons, fasteners, contrasting colors, and interactive \`motion\` on moving parts). When iterating on an existing model, emit the complete updated \`\`\`t3-3d\`\`\` JSON block. Keep prose concise around the block.`;
+const BUILD_3D_INSTRUCTIONS = `3D Build mode is active. T3 Code compiles your design in a real C++ Manifold-3D + lazy OpenCASCADE B-Rep CAD kernel and renders it live in the interactive 3D Build workspace (Editor, Try it, Build it) with physical PBR materials, exact cross-sections, wall-thickness & clearance analysis, Center-of-Gravity stability, 2D dimensioned ISO blueprints, and analytic NURBS STEP / 3MF / STL export.
+
+Design physical, buildable, industrial-grade multi-part 3D objects using real millimeter dimensions (+X right, +Y up, +Z front; rest the lowest point of the assembly at y = 0).
+
+You have TWO formats. Prefer **\`\`\`t3-cad\`\`\`** (Programmatic CAD) for any detailed, sculpted, ergonomic, curved, or mechanical design; use **\`\`\`t3-3d\`\`\`** JSON only when iterating on an existing JSON spec or for simple boxy layouts.
+
+### Format 1 (Recommended): \`\`\`t3-cad\`\`\` Programmatic CAD (Manifold-3D + OpenCASCADE B-Rep)
+Write clean parametric JS (variables for shared widths, wall thicknesses, clearances) that returns:
+\`{ title, summary, fabrication: "3d-print"|"laser-cut"|"cnc"|"assembly", parts: [...], build: { recommendedPrinter, hardware, notes, steps } }\`
+
+Every primitive is centered at [0,0,0] in millimeters; chain transforms and exact C++ booleans:
+- Live Parametric Sliders:
+  * \`cad.param("width", 112, { min: 90, max: 150, step: 2, label: "Chassis Width", unit: "mm" })\` declares live user-tunable sliders in T3 Code's Customize panel! Use \`cad.param\` for 3-6 key dimensions.
+- 2D Sketch Builder (Manifold):
+  * \`cad.sketch(x, y).lineTo(x, y).hLine(dx).vLine(dy).arcTo(x, y, bulge).quadTo(cx, cy, x, y).cubicTo(c1x, c1y, c2x, c2y, x, y).filletCorners(r).hole(s => ...).close().extrude(depth, { bevel?, twist?, scaleTop? })\` or \`.revolve(deg?, segs?)\`
+- Standard Off-the-Shelf Hardware & Matching Cutouts (\`cad.lib.*\`):
+  * \`cad.lib.usbcPort()\` / \`cad.lib.usbcCutout(depth?)\`, \`cad.lib.audioJack35()\` / \`cad.lib.audioJack35Cutout(depth?)\`
+  * \`cad.lib.bearing608()\` / \`cad.lib.bearing608Pocket(clearance?, depth?)\`, \`cad.lib.heatSetInsertM3()\` / \`cad.lib.heatSetBossM3(height?)\`
+  * \`cad.lib.hexNutM3()\` / \`cad.lib.hexNutTrapM3(depth?)\`, \`cad.lib.tactSwitch6mm()\` / \`cad.lib.tactSwitchCutout(depth?)\`
+  * \`cad.lib.oled13()\` / \`cad.lib.oled13Pocket(depth?)\`, \`cad.lib.speaker36mm()\`, \`cad.lib.battery18650()\`, \`cad.lib.potentiometer()\`
+- True Analytic OpenCASCADE B-Rep (\`cad.brep.*\`, lazy-loaded for CNC/post-boolean fillets & true NURBS STEP):
+  * \`cad.brep.box([w,h,d])\`, \`cad.brep.roundedBox([w,h,d], r)\`, \`cad.brep.roundedPlate([w,h,d], cornerR, fillet?)\`, \`cad.brep.cylinder(r, h, { axis?: "x"|"y"|"z", fillet? })\`, \`cad.brep.sphere(r)\`, \`cad.brep.tube(oR, iR, d, fillet?)\`, \`cad.brep.sketch(x,y)...extrude(d, { fillet? })\`
+  * Chain \`.cut(...).add(...).fillet(r, axis?).chamfer(c, axis?).shell(wallMm, openFace?).move(x,y,z).rotate(rx,ry,rz).alignBottom(0)\` for real smooth post-boolean analytic edge fillets!
+- Manifold Solids:
+  * \`cad.roundedBox([w, h, d], bevel)\`, \`cad.box([w, h, d])\`, \`cad.roundedPlate([w, h, d], cornerR, bevel, holes?)\`
+  * \`cad.beveledPocket(w, h, depth, cornerR, chamfer)\`, \`cad.chamferedHole(r, depth, chamfer)\`
+  * \`cad.cylinder(r, h, { rTop?, bevel?, segments? })\`, \`cad.tube(outerR, innerR, depthZ, { bevel? })\`, \`cad.sphere(r)\`, \`cad.torus(majorR, tubeR)\`, \`cad.capsule(r, h)\`, \`cad.wedge([w, h, d])\`
+  * \`cad.polygon([[x,y], ...], depthZ, { holes?, twist?, scaleTop?, divisions? })\`, \`cad.revolve([[r, y], ...], { degrees?, segments? })\`
+  * \`cad.loft([{ y, w, d, r, x?, z?, pts? }, ...], { smooth?, steps? })\`, \`cad.splineSweep([[x,y,z], ...], radius, { mode?: "catmull"|"fillet", cornerRadius?, stepsPerSpan? })\`
+  * \`cad.gear({ teeth, module, thickness, boreRadius })\`, \`cad.knurledCylinder(r, h, ridges, grooveR)\`, \`cad.thread({ radius, pitch, height })\`, \`cad.bolt({ radius, length, headRadius?, headHeight? })\`
+  * \`cad.hexGrille(w, h, depth, cellR, wall)\`, \`cad.slot(length, width, depth, bevel?)\`, \`cad.snapClip({ width, length, thickness, hookDepth })\`, \`cad.countersunkHole(shaftR, headR, headDepth, totalDepth)\`, \`cad.screwBoss(outerR, holeR, height)\`, \`cad.text3d("LABEL", { heightMm, depthMm, strokeMm? })\`
+  * \`cad.shell(solid, wallMm, openFace?)\`, \`cad.hull(...solids)\`, \`cad.union(...solids)\`, \`cad.cut(base, ...cutters)\`, \`cad.intersect(...solids)\`, \`cad.linearArray(solid, count, [dx,dy,dz])\`, \`cad.polarArray(solid, count, radius, axis)\`
+- Each part entry in \`parts\`:
+  \`{ id, name, group?, parentId?, fabrication: "3d-print"|"laser-cut"|"cnc"|"hardware"|"decal", solid, pos?: [x,y,z], rot?: [rx,ry,rz], color: "#hex", material?: "pla"|"matte"|"glossy"|"metal"|"brass"|"glass"|"rubber"|"wood", opacity?, emissive?: "#hex", emissiveIntensity?: 1.8, label?, labelFace?, display?: { kind: "oled"|"dial-scale"|"vu-meter", title?, value?, subtitle?, accentColor?, bars?, face? }, motion?, stress? }\`
+  * \`motion.triggers\` supports coupled kinematics: \`{ targetPartId, mode: "follow"|"power"|"spin"|"stop"|"toggle"|"release", ratio? }\` (e.g., turning a dial drives a gear with \`mode: "follow", ratio: -1.35\` and updates an OLED readout; pressing Power toggles LED & OLED via \`mode: "power"\`).
+
+### Format 2: \`\`\`t3-3d\`\`\` Declarative JSON
+Supports \`params\`, \`parentId\`, \`fabrication\`, \`labelFace\`, \`display\`, \`pattern\` (\`linear\`/\`polar\`), \`cutouts\`, \`motion.triggers\`, and shapes \`box\`, \`rounded-rect\`, \`cylinder\`, \`tube\`, \`sphere\`, \`cone\`, \`torus\`, \`capsule\`, \`extrude\`, \`lathe\`, \`wedge\`.
+
+### Quality Workflow (CRITICAL)
+- If \`build3d_preview\` is available (find via \`tool_search\` if deferred), ALWAYS call \`build3d_preview({ cadScript })\` (or \`{ specJson }\`) BEFORE your final reply! Inspect the 4-angle render, real mass & CoG stability, and clearance/collision diagnostics, and fix every warning before replying.
+- Aim for cohesive, tactile industrial design (10-28 distinct parts, chamfered pockets, realistic proportions, \`cad.lib\` hardware + matching cutouts, backlit \`display\` screens, contrasting physical PBR materials, and coupled \`motion\`). Emit one complete fenced \`\`\`t3-cad\`\`\` (or \`\`\`t3-3d\`\`\`) block and keep prose concise.`;
 
 export function applyProviderReplyStyle(
   text: string,

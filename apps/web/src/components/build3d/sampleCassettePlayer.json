@@ -1,306 +1,539 @@
 {
-  "title": "Pocket Cassette Player",
-  "summary": "Original 3D-printed moving pocket cassette player with spring-return transport keys, hinged cassette door, and spinning tape hubs.",
+  "title": "Mixtape • C60",
+  "summary": "Upright pocket cassette player with a smooth rounded cream shell, side-hinged teal door with mounted acrylic window, coupled transport keys, and spinning tape reels.",
   "units": "mm",
-  "fabrication": "3d-print",
+  "fabrication": "assembly",
+  "params": {
+    "shellW": 88,
+    "shellH": 128,
+    "shellD": 32
+  },
   "parts": [
     {
       "id": "main-chassis",
-      "name": "Main Cream Chassis",
-      "group": "Body",
-      "shape": "box",
-      "size": [92, 118, 32],
-      "bevel": 4,
+      "name": "Vanilla Cream Chassis",
+      "group": "3D Print",
+      "fabrication": "3d-print",
+      "shape": "rounded-rect",
+      "size": ["shellW", "shellH", "shellD"],
+      "cornerRadius": 8,
+      "bevel": 1.6,
+      "position": [0, "shellH / 2", 0],
+      "color": "#EFE1BE",
+      "material": "pla",
       "cutouts": [
         {
-          "shape": "box",
+          "shape": "rounded-rect",
           "op": "subtract",
-          "size": [68, 66, 16],
-          "bevel": 2,
-          "position": [0, 7, 10]
+          "size": [74, 112, 26],
+          "cornerRadius": 5,
+          "position": [0, 2, 7]
         },
         {
           "shape": "box",
           "op": "subtract",
-          "size": [64, 8, 18],
-          "position": [-3, 56, 1]
+          "size": [62, 16, 16],
+          "position": [-6, 60, 0]
+        },
+        {
+          "shape": "box",
+          "op": "subtract",
+          "size": [14, 26, 12],
+          "position": [40, -14, 0]
         },
         {
           "shape": "cylinder",
           "op": "subtract",
-          "size": [6, 12, 6],
-          "position": [36, 56, 1]
+          "size": [8.4, 16, 8.4],
+          "position": [32, 60, 0]
         }
-      ],
-      "position": [0, 59, 0],
-      "color": "#e6dec8",
-      "material": "pla"
+      ]
     },
     {
-      "id": "front-faceplate",
-      "name": "Teal Front Faceplate",
-      "group": "Body",
+      "id": "transport-deck",
+      "name": "Cassette Transport Bay",
+      "group": "Buy",
+      "fabrication": "hardware",
+      "shape": "rounded-rect",
+      "size": [72, 108, 10],
+      "cornerRadius": 4,
+      "bevel": 0.8,
+      "position": [0, 66, -4],
+      "color": "#1E2D30",
+      "material": "metal"
+    },
+    {
+      "id": "cassette-body",
+      "name": "C60 Cassette Shell",
+      "group": "Buy",
+      "fabrication": "hardware",
+      "shape": "rounded-rect",
+      "size": [64, 98, 11],
+      "cornerRadius": 3,
+      "bevel": 0.6,
+      "position": [0, 68, 6.5],
+      "color": "#F5EDD8",
+      "material": "matte",
+      "cutouts": [
+        {
+          "shape": "cylinder",
+          "op": "subtract",
+          "size": [23, 14, 23],
+          "position": [0, 21.25, 0],
+          "rotation": [90, 0, 0]
+        },
+        {
+          "shape": "cylinder",
+          "op": "subtract",
+          "size": [23, 14, 23],
+          "position": [0, -21.25, 0],
+          "rotation": [90, 0, 0]
+        },
+        {
+          "shape": "rounded-rect",
+          "op": "subtract",
+          "size": [10, 14, 14],
+          "cornerRadius": 1.5,
+          "position": [0, 0, 0]
+        }
+      ]
+    },
+    {
+      "id": "cassette-stripe",
+      "name": "Side A Racing Stripe",
+      "group": "Decals",
+      "fabrication": "decal",
       "shape": "box",
-      "size": [82, 108, 4],
-      "bevel": 2.5,
+      "size": [5, 86, 0.5],
+      "position": [-20, 68, 12.1],
+      "color": "#F06431",
+      "material": "matte"
+    },
+    {
+      "id": "cassette-index",
+      "name": "Side A Badge",
+      "group": "Decals",
+      "fabrication": "decal",
+      "shape": "rounded-rect",
+      "size": [10, 10, 0.5],
+      "cornerRadius": 1.5,
+      "position": [18, 68, 12.1],
+      "color": "#EAB84B",
+      "material": "matte",
+      "label": "A",
+      "labelFace": "front"
+    },
+    {
+      "id": "tape-pack-upper",
+      "name": "Upper Tape Winding",
+      "group": "Buy",
+      "fabrication": "hardware",
+      "shape": "tube",
+      "size": [22, 22, 8.5],
+      "innerRadius": 7.2,
+      "position": [0, 89.25, 6.5],
+      "color": "#4A3024",
+      "material": "matte"
+    },
+    {
+      "id": "reel-upper",
+      "name": "Upper Tape Reel",
+      "group": "Buy",
+      "fabrication": "hardware",
+      "shape": "tube",
+      "size": [13.2, 13.2, 9.5],
+      "innerRadius": 2.4,
+      "position": [0, 89.25, 6.8],
+      "color": "#FFF5DB",
+      "material": "pla",
       "cutouts": [
         {
           "shape": "box",
           "op": "subtract",
-          "size": [62, 60, 8],
-          "bevel": 2,
-          "position": [0, 8, 0]
+          "size": [2.2, 2.2, 13],
+          "position": [0, 0, 0],
+          "pattern": {
+            "type": "polar",
+            "count": 4,
+            "axis": "z",
+            "radius": 4.4
+          }
         }
       ],
-      "position": [0, 58, 15.5],
-      "color": "#226f7a",
-      "material": "matte",
-      "label": "MIXTAPE"
+      "motion": {
+        "type": "spin",
+        "axis": [0, 0, 1],
+        "rpm": 22,
+        "label": "Wind tape"
+      }
+    },
+    {
+      "id": "tape-pack-lower",
+      "name": "Lower Tape Winding",
+      "group": "Buy",
+      "fabrication": "hardware",
+      "shape": "tube",
+      "size": [20.5, 20.5, 8.5],
+      "innerRadius": 7.2,
+      "position": [0, 46.75, 6.5],
+      "color": "#58392A",
+      "material": "matte"
+    },
+    {
+      "id": "reel-lower",
+      "name": "Lower Tape Reel",
+      "group": "Buy",
+      "fabrication": "hardware",
+      "shape": "tube",
+      "size": [13.2, 13.2, 9.5],
+      "innerRadius": 2.4,
+      "position": [0, 46.75, 6.8],
+      "color": "#FFF5DB",
+      "material": "pla",
+      "cutouts": [
+        {
+          "shape": "box",
+          "op": "subtract",
+          "size": [2.2, 2.2, 13],
+          "position": [0, 0, 0],
+          "pattern": {
+            "type": "polar",
+            "count": 4,
+            "axis": "z",
+            "radius": 4.4
+          }
+        }
+      ],
+      "motion": {
+        "type": "spin",
+        "axis": [0, 0, 1],
+        "rpm": 28,
+        "label": "Spin lower reel"
+      }
     },
     {
       "id": "cassette-door",
-      "name": "Hinged Cassette Door",
-      "group": "Cassette Bay",
-      "shape": "box",
-      "size": [64, 62, 3],
-      "bevel": 2,
-      "position": [0, 66, 17.8],
-      "color": "#99adb3",
-      "material": "glass",
-      "opacity": 0.55,
+      "name": "Petrol Teal Swing Door",
+      "group": "3D Print",
+      "fabrication": "3d-print",
+      "shape": "rounded-rect",
+      "size": [78, 100, 4],
+      "cornerRadius": 6,
+      "bevel": 0.9,
+      "position": [0, 71, 18],
+      "color": "#13646A",
+      "material": "pla",
+      "cutouts": [
+        {
+          "shape": "rounded-rect",
+          "op": "subtract",
+          "size": [56, 78, 8],
+          "cornerRadius": 6,
+          "position": [0, 0, 0]
+        }
+      ],
       "motion": {
         "type": "hinge",
-        "axis": [1, 0, 0],
-        "pivot": [0, 35, 17.8],
+        "axis": [0, -1, 0],
+        "pivot": [-39.5, 0, 1.5],
+        "pivotSpace": "local",
         "minDeg": 0,
-        "maxDeg": 58,
-        "label": "Open Cassette Door"
+        "maxDeg": 92,
+        "label": "Open Cassette Door",
+        "calloutPoint": [34, 10, 2]
       },
       "stress": {
-        "loadFactor": 0.65,
-        "note": "Bottom living-hinge pin carries door opening torque"
+        "loadFactor": 0.58,
+        "note": "Left hinge knuckles carry door opening torque"
       }
     },
     {
-      "id": "door-latch",
-      "name": "Top Door Latch",
-      "group": "Cassette Bay",
-      "shape": "box",
-      "size": [22, 4, 5],
-      "bevel": 0.8,
-      "position": [0, 113, 15.5],
-      "color": "#1b5861",
+      "id": "door-window-glass",
+      "name": "Clear Acrylic Window",
+      "group": "Laser Cut",
+      "fabrication": "laser-cut",
+      "parentId": "cassette-door",
+      "shape": "rounded-rect",
+      "size": [58, 80, 1.8],
+      "cornerRadius": 5.5,
+      "position": [0, 0, -0.6],
+      "color": "#CFE8EE",
+      "material": "glass",
+      "opacity": 0.34
+    },
+    {
+      "id": "door-pull-tab",
+      "name": "Door Thumb Tab",
+      "group": "3D Print",
+      "fabrication": "3d-print",
+      "parentId": "cassette-door",
+      "shape": "rounded-rect",
+      "size": [3.5, 18, 4.5],
+      "cornerRadius": 1.2,
+      "bevel": 0.4,
+      "position": [39.2, 0, 0.8],
+      "color": "#F06431",
       "material": "pla"
     },
     {
-      "id": "reel-left",
-      "name": "Left Tape Hub",
-      "group": "Cassette Bay",
-      "shape": "tube",
-      "size": [18, 18, 5],
-      "innerRadius": 4,
-      "position": [-15, 66, 13.5],
-      "color": "#2b2f33",
-      "material": "matte",
-      "motion": {
-        "type": "spin",
-        "axis": [0, 0, 1],
-        "rpm": 36,
-        "label": "Spin Left Reel"
-      }
-    },
-    {
-      "id": "reel-right",
-      "name": "Right Tape Hub",
-      "group": "Cassette Bay",
-      "shape": "tube",
-      "size": [18, 18, 5],
-      "innerRadius": 4,
-      "position": [15, 66, 13.5],
-      "color": "#2b2f33",
-      "material": "matte",
-      "motion": {
-        "type": "spin",
-        "axis": [0, 0, 1],
-        "rpm": 36,
-        "label": "Spin Right Reel"
-      }
-    },
-    {
-      "id": "btn-rew",
-      "name": "Rewind Button",
-      "group": "Transport Keys",
-      "shape": "box",
-      "size": [14, 14, 15],
-      "bevel": 1.5,
-      "position": [-27, 122, 1],
-      "color": "#e26735",
+      "id": "lower-sill",
+      "name": "Vented Lower Sill",
+      "group": "3D Print",
+      "fabrication": "3d-print",
+      "shape": "rounded-rect",
+      "size": [78, 16, 4.2],
+      "cornerRadius": 4,
+      "bevel": 0.9,
+      "position": [0, 10, 18],
+      "color": "#13646A",
       "material": "pla",
-      "label": "◄◄",
-      "motion": {
-        "type": "slide",
-        "axis": [0, -1, 0],
-        "distance": 5,
-        "springBack": true,
-        "label": "Press Rewind"
-      },
-      "stress": {
-        "loadFactor": 0.55,
-        "note": "Key stem sees repeated axial press cycles"
+      "cutouts": [
+        {
+          "shape": "rounded-rect",
+          "op": "subtract",
+          "size": [22, 1.9, 8],
+          "cornerRadius": 0.8,
+          "position": [20, 0, 0],
+          "pattern": {
+            "type": "linear",
+            "count": 3,
+            "step": [0, 4.2, 0],
+            "centered": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "brand-badge",
+      "name": "MIXTAPE Front Badge",
+      "group": "Decals",
+      "fabrication": "decal",
+      "shape": "rounded-rect",
+      "size": [36, 9, 1.2],
+      "cornerRadius": 1.6,
+      "bevel": 0.3,
+      "position": [-15, 10, 20.4],
+      "color": "#EFE1BE",
+      "material": "matte",
+      "label": "MIXTAPE",
+      "labelFace": "front"
+    },
+    {
+      "id": "hinge-pins",
+      "name": "Brass Hinge Knuckles",
+      "group": "Buy",
+      "fabrication": "hardware",
+      "shape": "cylinder",
+      "size": [4.2, 13, 4.2],
+      "bevel": 0.5,
+      "position": [-39.5, 71, 19.5],
+      "color": "#CCA052",
+      "material": "brass",
+      "pattern": {
+        "type": "linear",
+        "count": 2,
+        "step": [0, 68, 0],
+        "centered": true
       }
     },
     {
       "id": "btn-play",
-      "name": "Play Button",
-      "group": "Transport Keys",
+      "name": "Play Key",
+      "group": "3D Print",
+      "fabrication": "3d-print",
       "shape": "box",
-      "size": [14, 14, 15],
-      "bevel": 1.5,
-      "position": [-11, 122, 1],
-      "color": "#e26735",
+      "size": [17, 11, 14],
+      "bevel": 1.4,
+      "position": [-13, 129.5, 0],
+      "color": "#F26934",
       "material": "pla",
       "label": "▶",
+      "labelFace": "top",
       "motion": {
         "type": "slide",
         "axis": [0, -1, 0],
-        "distance": 5,
-        "springBack": true,
-        "label": "Press Play"
+        "distance": 3.5,
+        "springBack": false,
+        "label": "Press Play",
+        "triggers": [
+          { "targetPartId": "reel-upper", "mode": "spin" },
+          { "targetPartId": "reel-lower", "mode": "spin" }
+        ]
       },
       "stress": {
-        "loadFactor": 0.6,
-        "note": "Primary latch button stem"
+        "loadFactor": 0.52,
+        "note": "Primary transport latch stem"
+      }
+    },
+    {
+      "id": "btn-rew",
+      "name": "Rewind Key",
+      "group": "3D Print",
+      "fabrication": "3d-print",
+      "shape": "box",
+      "size": [12, 11, 14],
+      "bevel": 1.4,
+      "position": [-29, 129.5, 0],
+      "color": "#DC562A",
+      "material": "pla",
+      "label": "◀◀",
+      "labelFace": "top",
+      "motion": {
+        "type": "slide",
+        "axis": [0, -1, 0],
+        "distance": 3.5,
+        "springBack": true,
+        "label": "Press Rewind",
+        "triggers": [
+          { "targetPartId": "reel-upper", "mode": "spin" },
+          { "targetPartId": "reel-lower", "mode": "spin" }
+        ]
       }
     },
     {
       "id": "btn-ff",
-      "name": "Fast-Forward Button",
-      "group": "Transport Keys",
+      "name": "Fast-Forward Key",
+      "group": "3D Print",
+      "fabrication": "3d-print",
       "shape": "box",
-      "size": [14, 14, 15],
-      "bevel": 1.5,
-      "position": [5, 122, 1],
-      "color": "#e26735",
+      "size": [12, 11, 14],
+      "bevel": 1.4,
+      "position": [3, 129.5, 0],
+      "color": "#DC562A",
       "material": "pla",
-      "label": "►►",
+      "label": "▶▶",
+      "labelFace": "top",
       "motion": {
         "type": "slide",
         "axis": [0, -1, 0],
-        "distance": 5,
+        "distance": 3.5,
         "springBack": true,
-        "label": "Press Fast-Forward"
+        "label": "Press Fast-Forward",
+        "triggers": [
+          { "targetPartId": "reel-upper", "mode": "spin" },
+          { "targetPartId": "reel-lower", "mode": "spin" }
+        ]
       }
     },
     {
       "id": "btn-stop",
-      "name": "Stop / Eject Button",
-      "group": "Transport Keys",
+      "name": "Stop Key",
+      "group": "3D Print",
+      "fabrication": "3d-print",
       "shape": "box",
-      "size": [14, 14, 15],
-      "bevel": 1.5,
-      "position": [21, 122, 1],
-      "color": "#e26735",
+      "size": [12, 11, 14],
+      "bevel": 1.4,
+      "position": [17, 129.5, 0],
+      "color": "#233539",
       "material": "pla",
       "label": "■",
+      "labelFace": "top",
       "motion": {
         "type": "slide",
         "axis": [0, -1, 0],
-        "distance": 5,
+        "distance": 3.5,
         "springBack": true,
-        "label": "Press Stop"
+        "label": "Press Stop",
+        "triggers": [
+          { "targetPartId": "btn-play", "mode": "release" },
+          { "targetPartId": "reel-upper", "mode": "stop" },
+          { "targetPartId": "reel-lower", "mode": "stop" }
+        ]
       }
     },
     {
       "id": "audio-jack",
-      "name": "3.5mm Headphone Jack Collar",
-      "group": "Hardware",
+      "name": "3.5mm Brass Audio Jack",
+      "group": "Buy",
+      "fabrication": "hardware",
       "shape": "tube",
-      "size": [9, 9, 5],
-      "innerRadius": 2.2,
-      "position": [36, 119.5, 1],
-      "rotation": [90, 0, 0],
-      "color": "#c7a85b",
+      "size": [7.8, 7.8, 7],
+      "innerRadius": 1.9,
+      "position": [32, 126, 0],
+      "rotation": [-90, 0, 0],
+      "color": "#D7A44E",
       "material": "brass"
     },
     {
       "id": "volume-wheel",
-      "name": "Side Volume Thumbwheel",
-      "group": "Controls",
+      "name": "Knurled Volume Wheel",
+      "group": "3D Print",
+      "fabrication": "3d-print",
       "shape": "cylinder",
-      "size": [16, 4, 16],
-      "position": [46, 86, 0],
-      "rotation": [0, 0, 90],
-      "color": "#2b2f33",
-      "material": "rubber",
+      "size": [22, 7.5, 22],
+      "bevel": 0.7,
+      "position": [39, 50, 0],
+      "rotation": [90, 0, 0],
+      "color": "#F26934",
+      "material": "pla",
+      "cutouts": [
+        {
+          "shape": "cylinder",
+          "op": "subtract",
+          "size": [2.2, 10, 2.2],
+          "position": [0, 0, 0],
+          "pattern": {
+            "type": "polar",
+            "count": 14,
+            "axis": "y",
+            "radius": 11
+          }
+        }
+      ],
       "motion": {
         "type": "spin",
-        "axis": [1, 0, 0],
-        "rpm": 20,
-        "label": "Roll Volume Wheel"
+        "axis": [0, 0, 1],
+        "rpm": 10,
+        "label": "Adjust volume"
       }
-    },
-    {
-      "id": "speaker-slat-1",
-      "name": "Lower Grille Slat 1",
-      "group": "Body",
-      "shape": "box",
-      "size": [26, 2, 1.5],
-      "bevel": 0.4,
-      "position": [18, 24, 17.6],
-      "color": "#154952",
-      "material": "matte"
-    },
-    {
-      "id": "speaker-slat-2",
-      "name": "Lower Grille Slat 2",
-      "group": "Body",
-      "shape": "box",
-      "size": [26, 2, 1.5],
-      "bevel": 0.4,
-      "position": [18, 20, 17.6],
-      "color": "#154952",
-      "material": "matte"
-    },
-    {
-      "id": "speaker-slat-3",
-      "name": "Lower Grille Slat 3",
-      "group": "Body",
-      "shape": "box",
-      "size": [26, 2, 1.5],
-      "bevel": 0.4,
-      "position": [18, 16, 17.6],
-      "color": "#154952",
-      "material": "matte"
     }
   ],
   "build": {
     "recommendedPrinter": "Bambu Lab A1 / Prusa MK4 (180x180mm+ bed)",
     "hardware": [
-      "4x 0.5x5x12mm compression springs (transport buttons)",
-      "2x M2x10mm hinge pins (cassette door)",
-      "1x 2mm clear acrylic sheet 62x60mm (optional real window)"
+      "Donor pocket cassette transport mechanism + headphone amplifier board",
+      "2x miniature brass hinge pins (M2×12mm)",
+      "4x 0.5×5×12mm compression springs for transport keys",
+      "1x 3.5mm panel-mount stereo headphone jack",
+      "1x 1.8mm clear cast acrylic sheet (58×80mm) for door window",
+      "1x C60 compact audio cassette"
     ],
-    "notes": "Print chassis upright or back-down at 0.20mm layer height, 3 perimeters, 15% gyroid infill. Print buttons in contrasting orange PLA with 0.2mm clearance.",
+    "notes": "Print chassis back-face down at 0.20mm layer height, 3 perimeters, 15% gyroid infill. Print the petrol-teal door and lower sill flat face-down for a smooth textured finish. Allow 0.3mm clearance around moving orange keys.",
     "steps": [
       {
-        "title": "Print main chassis and faceplate",
-        "detail": "Print the cream main chassis back-face down with tree supports only under the button bay. Snap or glue the teal faceplate into the front recess.",
-        "partIds": ["main-chassis", "front-faceplate", "door-latch"]
+        "title": "Print chassis and seat transport bay",
+        "detail": "Print the cream main chassis back-face down. Verify donor cassette transport dimensions against the dark transport bay pocket.",
+        "partIds": ["main-chassis", "transport-deck"]
       },
       {
-        "title": "Install tape hubs and volume wheel",
-        "detail": "Press-fit both tape hubs onto the cassette bay bosses and drop the knurled volume thumbwheel into the right-side slot.",
-        "partIds": ["reel-left", "reel-right", "volume-wheel"]
+        "title": "Install controls and audio hardware",
+        "detail": "Drop return springs into the top key pockets, fit the four transport keys, seat the knurled orange volume wheel, and fasten the brass 3.5mm jack.",
+        "partIds": ["btn-rew", "btn-play", "btn-ff", "btn-stop", "audio-jack", "volume-wheel"]
       },
       {
-        "title": "Assemble transport buttons",
-        "detail": "Drop the four compression springs into the top key pockets and snap the Rewind, Play, Fast-Forward, and Stop keys into place.",
-        "partIds": ["btn-rew", "btn-play", "btn-ff", "btn-stop", "audio-jack"]
+        "title": "Assemble lower trim and hinged door",
+        "detail": "Snap the vented petrol-teal sill and MIXTAPE badge into the lower front recess. Bond the laser-cut clear acrylic window and thumb tab onto the swing door, then hang it on both brass hinge pins.",
+        "partIds": [
+          "lower-sill",
+          "brand-badge",
+          "cassette-door",
+          "door-window-glass",
+          "door-pull-tab",
+          "hinge-pins"
+        ]
       },
       {
-        "title": "Hinge the cassette door",
-        "detail": "Align the bottom hinge knuckles of the cassette door with the chassis bosses and slide in the two M2 hinge pins.",
-        "partIds": ["cassette-door"]
+        "title": "Load C60 cassette",
+        "detail": "Swing the petrol-teal door open, insert the C60 cassette onto the drive hubs, close the door, and press Play.",
+        "partIds": [
+          "cassette-body",
+          "cassette-stripe",
+          "cassette-index",
+          "tape-pack-upper",
+          "reel-upper",
+          "tape-pack-lower",
+          "reel-lower"
+        ]
       }
     ]
   }

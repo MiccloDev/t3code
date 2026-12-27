@@ -1298,6 +1298,9 @@ importers:
       lucide-react:
         specifier: ^0.564.0
         version: 0.564.0(react@19.3.0)
+      manifold-3d:
+        specifier: ^4.0.0
+        version: 4.0.0
       parse5:
         specifier: 8.0.1
         version: 8.0.1
@@ -1316,6 +1319,12 @@ importers:
       react-dom:
         specifier: 'catalog:'
         version: 19.3.0(react@19.3.0)
+      replicad:
+        specifier: ^1.2.2
+        version: 1.2.2
+      replicad-opencascadejs:
+        specifier: ^1.2.1
+        version: 1.2.1
       saxes:
         specifier: 6.0.0
         version: 6.0.0
@@ -1331,6 +1340,9 @@ importers:
       three-bvh-csg:
         specifier: ^0.0.19
         version: 0.0.19(three-mesh-bvh@0.10.1(three@0.180.0))(three@0.180.0)
+      three-gpu-pathtracer:
+        specifier: 0.0.24
+        version: 0.0.24(three-mesh-bvh@0.10.1(three@0.180.0))(three@0.180.0)(xatlas-web@0.1.0)
       three-mesh-bvh:
         specifier: ^0.10.1
         version: 0.10.1(three@0.180.0)
@@ -2215,6 +2227,9 @@ importers:
       hast-util-sanitize:
         specifier: ^5.0.2
         version: 5.0.2
+      manifold-3d:
+        specifier: ^4.0.0
+        version: 4.0.0
       mdast-util-directive:
         specifier: 'catalog:'
         version: 3.1.0(supports-color@8.1.1)
@@ -2260,6 +2275,12 @@ importers:
       remark-rehype:
         specifier: 'catalog:'
         version: 11.1.2
+      replicad:
+        specifier: ^1.2.2
+        version: 1.2.2
+      replicad-opencascadejs:
+        specifier: ^1.2.1
+        version: 1.2.1
       unified:
         specifier: 'catalog:'
         version: 11.0.5
@@ -8306,6 +8327,9 @@ packages:
   '@types/node@24.12.4':
     resolution: {integrity: sha512-GUUEShf+PBCGW2KaXwcIt3Yk+e3pkKwWKb9GSyM9WQVE+ep2jzmHdGsHzu4wgcZy5fN9FBdVzjpBQsYlpfpgLA==}
 
+  '@types/opentype.js@1.3.10':
+    resolution: {integrity: sha512-F67EFyk6j02okHz5JCgata3ZRAcZi9GLnzmkHw/rzJq3OCc8/ZVdoKrxMTYjcQP6IYHGBz2cav1cpzkOkPiPCQ==}
+
   '@types/plist@3.0.5':
     resolution: {integrity: sha512-E6OCaRmAe4WDmWNsL/9RMqdkkzDCY1etutkflWk4c+AcjDU07Pcz1fQwTX0TQz+Pxqn9i4L1TU3UFpjnrcDgxA==}
 
@@ -11039,6 +11063,9 @@ packages:
     resolution: {integrity: sha512-1yD6RmLI1XBfxugvORwlck6f75tYL+iR0jqwsOrOxMZyGYqUuDhJ0l4AXdO1iX/FTs9cBAMEk1gWSEx1kSbylg==}
     engines: {node: '>=6'}
 
+  flatbush@4.10.0:
+    resolution: {integrity: sha512-YO9i4RB4mkB+zVtuywtfFtfN192bgllytr0ioHk0b9CrFvBzCF8lA6+VeqtSHnNwNRqq+7Fzi4sCheLVHKeMsQ==}
+
   flatted@3.4.4:
     resolution: {integrity: sha512-5+ybhBZANEJxaH3X5evAFatUxLfEHSr7n6kYJ+1Qd0mUqr4eu9gIf6GDbWHf8RJijHrjjO8G+la14SlL2SeS1Q==}
 
@@ -11954,6 +11981,9 @@ packages:
   makeerror@1.0.12:
     resolution: {integrity: sha512-JmqCvUhmt43madlpFzG4BQzG2Z3m6tvQDNKdClZnO3VbIudJYmxsT0FNJMeiB2+JTSlTQTSbU8QdesVmwJcmLg==}
 
+  manifold-3d@4.0.0:
+    resolution: {integrity: sha512-6N7Deai6HFLLBGp/wUiXgnj3FqWyRi0+H3iLKXM2IjnDjzQmSZnr2UgpR0iKNskxdWAj3R0Uh1sstOKi5rwv0w==}
+
   map-stream@0.1.0:
     resolution: {integrity: sha512-CkYQrPYZfWnu/DAmVCpTSX/xHpKZ80eKh2lAkyA6AJTef6bW+6JpbQZN5rofum7da+SyN1bi5ctTm+lTfcCW3g==}
 
@@ -12649,6 +12679,10 @@ packages:
 
   openid-client@6.8.8:
     resolution: {integrity: sha512-ZsucJA5Ad04Uv7YN4ql+s4GXNmb9uAYQwyJTsJx7CH/MX3JZioLE2pVKi1SC+YrbSLA4Px3Gi30dMjgOZtb6pA==}
+
+  opentype.js@2.0.0:
+    resolution: {integrity: sha512-kCyjv6xdDY1W/jLWZ/L3QhhTlKUqDZMQ5+Jdlw12b3dXkKNpYBqqlMMj0YDQPShWFTMwgZI1hG14kN3XUDSg/A==}
+    hasBin: true
 
   ora@3.4.0:
     resolution: {integrity: sha512-eNwHudNbO1folBP3JsZ19v9azXWtQZjICdr3Q0TDPIaeBQ3mXLrh54wM+er0+hSp+dWKf+Z8KM58CYzEyIYxYg==}
@@ -13426,6 +13460,12 @@ packages:
   remark-stringify@11.0.0:
     resolution: {integrity: sha512-1OSmLd3awB/t8qdoEOMazZkNsfVTeY4fTsgzcQFdXNq8ToTN4ZGwrMnlda4K6smTFKD+GRV6O48i6Z4iKgPPpw==}
 
+  replicad-opencascadejs@1.2.1:
+    resolution: {integrity: sha512-nFWkL5+24JiN1sv5fLGhdQr3FKCOLR3PIBkeZJcLm37p4eraEtD7Jueo8dP2BoqClJwb9hTSkf2QMli3GVqhpg==}
+
+  replicad@1.2.2:
+    resolution: {integrity: sha512-M/sPKWuwTw/hItR9A17vMrivgB0BfS0IqnFmlZoTw0bfBCtpLM3V7jBo0UhEFI6Ox1qic/7zym5B93vJn5G7qw==}
+
   request-light@0.5.8:
     resolution: {integrity: sha512-3Zjgh+8b5fhRJBQZoy+zbVKpAQGLyka0MPgW3zruTF4dFFJ8Fqcfu9YsAvi/rvdcaTeWG3MkbZv4WKxAn/84Lg==}
 
@@ -14003,6 +14043,13 @@ packages:
     peerDependencies:
       three: '>=0.179.0'
       three-mesh-bvh: '>=0.9.11'
+
+  three-gpu-pathtracer@0.0.24:
+    resolution: {integrity: sha512-fHQ7g7ywvSwRAQywhsfech2/kspQKinfFNOcNDTJS2Q34CzcF1kpESlOVvJH8kX/bGlCnxMI+Qo16kWGAy7zCA==}
+    peerDependencies:
+      three: '>=0.180.0'
+      three-mesh-bvh: '>=0.7.4'
+      xatlas-web: ^0.1.0
 
   three-mesh-bvh@0.10.1:
     resolution: {integrity: sha512-iFaMOwSfUV34x6t5b5rxjfQ/uiobViRUh2xEZhFsNjsFB20mYeNfSSkLgSibysLuxMA0yPXhSrXiTvZNBjKRIw==}
@@ -14738,6 +14785,9 @@ packages:
   wsl-utils@0.1.0:
     resolution: {integrity: sha512-h3Fbisa2nKGPxCpm89Hk33lBLsnaGBvctQopaBSOW/uIs6FTe1ATyAnKFJrzVs9vpGdsTe73WF3V4lIsk4Gacw==}
     engines: {node: '>=18'}
+
+  xatlas-web@0.1.0:
+    resolution: {integrity: sha512-PprVfuXbaIskxLTLBUQRaWfgSy9xUQqAMIRooOw0P6NYqwgh6T0voeer6+Z5M7AFt5SGXUybuww/uDGs1yw8vQ==}
 
   xcode@4.0.0:
     resolution: {integrity: sha512-dDaoWzc9EP2fp9FS9PVZUkyvFxY4y1TOV9pcKaKLk++Ei/qb97XDFEVP7GnW7Osii/TzVABJ0jq2F+9/lq0TVA==}
@@ -19927,6 +19977,8 @@ snapshots:
     dependencies:
       undici-types: 7.16.0
 
+  '@types/opentype.js@1.3.10': {}
+
   '@types/plist@3.0.5':
     dependencies:
       '@types/node': 24.12.4
@@ -22904,6 +22956,8 @@ snapshots:
     dependencies:
       locate-path: 3.0.0
 
+  flatbush@4.10.0: {}
+
   flatted@3.4.4: {}
 
   flattie@1.1.1: {}
@@ -23957,6 +24011,8 @@ snapshots:
   makeerror@1.0.12:
     dependencies:
       tmpl: 1.0.5
+
+  manifold-3d@4.0.0: {}
 
   map-stream@0.1.0: {}
 
@@ -25089,6 +25145,8 @@ snapshots:
       jose: 6.2.17
       oauth4webapi: 3.8.8
 
+  opentype.js@2.0.0: {}
+
   ora@3.4.0:
     dependencies:
       chalk: 2.4.2
@@ -26158,6 +26216,14 @@ snapshots:
       mdast-util-to-markdown: 2.2.4
       unified: 11.0.5
 
+  replicad-opencascadejs@1.2.1: {}
+
+  replicad@1.2.2:
+    dependencies:
+      '@types/opentype.js': 1.3.10
+      flatbush: 4.10.0
+      opentype.js: 2.0.0
+
   request-light@0.5.8: {}
 
   request-light@0.7.0: {}
@@ -26877,6 +26943,12 @@ snapshots:
     dependencies:
       three: 0.180.0
       three-mesh-bvh: 0.10.1(three@0.180.0)
+
+  three-gpu-pathtracer@0.0.24(three-mesh-bvh@0.10.1(three@0.180.0))(three@0.180.0)(xatlas-web@0.1.0):
+    dependencies:
+      three: 0.180.0
+      three-mesh-bvh: 0.10.1(three@0.180.0)
+      xatlas-web: 0.1.0
 
   three-mesh-bvh@0.10.1(three@0.180.0):
     dependencies:
@@ -27601,6 +27673,8 @@ snapshots:
   wsl-utils@0.1.0:
     dependencies:
       is-wsl: 3.1.1
+
+  xatlas-web@0.1.0: {}
 
   xcode@4.0.0:
     dependencies:

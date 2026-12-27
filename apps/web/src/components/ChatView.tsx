@@ -429,6 +429,7 @@ import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
 import { extractBuild3DRevisions } from "./build3d/build3dSchema";
+import { rememberComposerImageBytes } from "./chat/composerAttachmentFiles";
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
@@ -787,10 +788,37 @@ export default function ChatView(props: ChatViewProps) {
     return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
   });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
-  const handleRequestBuild3dPartChangeStable = useStableCallback((promptPrefix: string) => {
-    setComposerDraftPrompt(composerDraftTarget, promptPrefix);
-    composerRef.current?.focusAtEnd();
-  });
+  const addComposerDraftImage = useComposerDraftStore((store) => store.addImage);
+  const handleRequestBuild3dPartChangeStable = useStableCallback(
+    (
+      promptPrefix: string,
+      snapshot?: { readonly blob: Blob; readonly filename: string } | null,
+    ) => {
+      setComposerDraftPrompt(composerDraftTarget, promptPrefix);
+      if (snapshot) {
+        const file = new File([snapshot.blob], snapshot.filename, { type: "image/png" });
+        void file.arrayBuffer().then((buffer) => {
+          const bytes = new Uint8Array(buffer);
+          rememberComposerImageBytes(file, bytes);
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result !== "string") return;
+            addComposerDraftImage(composerDraftTarget, {
+              type: "image",
+              id: `build3d-pin-${Date.now()}`,
+              name: file.name,
+              mimeType: "image/png",
+              sizeBytes: file.size,
+              previewUrl: reader.result,
+              file,
+            });
+          };
+          reader.readAsDataURL(file);
+        });
+      }
+      composerRef.current?.focusAtEnd();
+    },
+  );
   const handleToggleBuild3dStable = useStableCallback(() => {
     const next = !build3dEnabled;
     setBuild3dEnabled(next);
@@ -3702,6 +3730,7 @@ export default function ChatView(props: ChatViewProps) {
         onPendingChange: handleFilePendingChangeStable,
       }}
       build3d={{
+        threadKey: routeThreadKey,
         revisions: build3dRevisions,
         isAgentWorking: isWorking,
         onRequestPartChange: handleRequestBuild3dPartChangeStable,
