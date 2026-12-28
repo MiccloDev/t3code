@@ -14,8 +14,8 @@ const WORKER_COMMAND = "__build3d-preview";
 const MAX_REPORT_BYTES = 64 * 1024 * 1024;
 
 const Build3DPreviewRequest = Schema.Struct({
-  cadScript: Schema.optional(Schema.String),
-  specJson: Schema.optional(Schema.String),
+  language: Schema.Literals(["t3-cad", "t3-3d"]),
+  text: Schema.String,
   appearance: Schema.Literals(["light", "dark"]),
 });
 export type Build3DPreviewRequest = typeof Build3DPreviewRequest.Type;
@@ -51,7 +51,6 @@ export const Build3DPreviewReport = Schema.Struct({
       message: Schema.String,
     }),
   ),
-  previewNote: Schema.optional(Schema.String),
 });
 
 const WorkerReply = Schema.Struct({
@@ -69,7 +68,7 @@ class Build3DPreviewTimeoutError extends Schema.TaggedError<Build3DPreviewTimeou
   { timeoutMs: Schema.Number },
 ) {
   override get message(): string {
-    return `The build took longer than ${this.timeoutMs / 1000} seconds and was stopped. Use fewer or simpler shapes.`;
+    return `The build took longer than ${this.timeoutMs / 1000} seconds and was stopped. Use \`edits\` to make its shapes fewer or simpler.`;
   }
 }
 
@@ -78,9 +77,11 @@ class Build3DPreviewWorkerError extends Schema.TaggedError<Build3DPreviewWorkerE
   { exitCode: Schema.optional(Schema.Number), cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return "The 3D Build engine stopped before it finished. A shape may be too large or too detailed.";
+    return "The 3D Build engine stopped before it finished. A shape may be too large or too detailed: change it with `edits`.";
   }
 }
+
+export type Build3DPreviewError = Build3DPreviewTimeoutError | Build3DPreviewWorkerError;
 
 export class Build3DPreview extends Context.Service<
   Build3DPreview,
@@ -88,7 +89,7 @@ export class Build3DPreview extends Context.Service<
     /** Compiles and checks an agent-written build in a process that is killed if it hangs. */
     readonly compile: (
       request: Build3DPreviewRequest,
-    ) => Effect.Effect<Build3DWorkerReply, Build3DPreviewTimeoutError | Build3DPreviewWorkerError>;
+    ) => Effect.Effect<Build3DWorkerReply, Build3DPreviewError>;
   }
 >()("t3/build3d/Build3DPreview") {}
 

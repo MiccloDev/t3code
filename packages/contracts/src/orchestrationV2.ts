@@ -4286,6 +4286,17 @@ const OrchestrationV2InternalCommand = Schema.Union([
       }),
     ),
   }),
+  /**
+   * Shows the 3D build a run's agent made, in place of the one it already shows for the same
+   * prompt. Internal so only a build this server compiled appears as the agent's.
+   */
+  Schema.Struct({
+    type: Schema.Literal("build3d.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    text: Schema.String,
+  }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;
 

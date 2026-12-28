@@ -147,8 +147,8 @@ const FABRICATION_OPTIONS: ReadonlyArray<Build3DPartFabrication> = [
   "decal",
 ];
 
-function overridesStorageKey(threadKey: string | undefined, versionKey: string): string {
-  return `t3.build3d.overrides:${threadKey ?? "default"}:${versionKey}`;
+function overridesStorageKey(threadKey: string | undefined, buildId: string): string {
+  return `t3.build3d.overrides:${threadKey ?? "default"}:${buildId}`;
 }
 
 function readStoredOverrides(key: string): Readonly<Record<string, PartOverride>> {
@@ -274,10 +274,8 @@ export function Build3DPanel(props: Build3DPanelProps) {
       ? (props.revisions[effectiveRevisionIndex - 1] ?? null)
       : null;
 
-  const storageKey = overridesStorageKey(
-    props.threadKey,
-    activeRevision ? `v${activeRevision.version}` : "sample",
-  );
+  // Not the version number, which another build takes over once a turn is undone.
+  const storageKey = overridesStorageKey(props.threadKey, activeRevision?.messageId ?? "sample");
   const [overridesByKey, setOverridesByKey] = useState<
     Readonly<Record<string, Readonly<Record<string, PartOverride>>>>
   >(() => ({ [storageKey]: readStoredOverrides(storageKey) }));
@@ -392,8 +390,8 @@ export function Build3DPanel(props: Build3DPanelProps) {
 
   const compiled = compiledState?.buildKey === buildKey ? compiledState : null;
   const isCompiled = compiled?.sourceKey === sourceKey;
-  // Whatever was open stays up until the JSON build that replaces it is ready.
-  const shownBuild = (compiled ?? (activeJsonSpec ? compiledState : null))?.working ?? null;
+  // Whatever was open stays up until the build that replaces it is ready.
+  const shownBuild = (compiled ?? (activeSource ? compiledState : null))?.working ?? null;
   const shownModel = shownBuild?.model ?? null;
   const checks = checkedModel?.model === shownModel ? (checkedModel?.checks ?? null) : null;
   // Beside a working build the reason stays up until a change builds, so nothing jumps mid-drag.
@@ -1742,7 +1740,13 @@ export function Build3DPanel(props: Build3DPanelProps) {
 
           {/* Live "Still working..." pill when agent is actively running */}
           {props.isAgentWorking ? (
-            <div className="pointer-events-none absolute top-3 left-1/2 z-10 -translate-x-1/2">
+            <div
+              className={cn(
+                "pointer-events-none absolute z-10",
+                // The Editor's toolbar takes the middle of a narrow panel.
+                activeTab === "editor" ? "top-12 left-3" : "top-3 left-1/2 -translate-x-1/2",
+              )}
+            >
               <div className="inline-flex items-center gap-2 rounded-full bg-primary px-3 py-1 text-xs font-medium text-primary-foreground shadow-lg">
                 <span className="size-1.5 rounded-full bg-primary-foreground" />
                 {gt`Still working...`}

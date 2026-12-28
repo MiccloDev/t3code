@@ -38,6 +38,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as Build3DPreview from "../build3d/Build3DPreview.ts";
+import * as ThreadBuild3D from "../build3d/ThreadBuild3D.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
@@ -1062,8 +1063,9 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
 });
 
 const registerBuild3dPreview = Effect.fn("McpHttpServer.registerBuild3dPreview")(function* () {
-  const build3dPreview = yield* Build3DPreview.Build3DPreview;
+  const builds = yield* ThreadBuild3D.ThreadBuild3D;
   const htmlRender = yield* HtmlRender.HtmlRender;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
   const built = yield* decodeAsAdvertised(Build3DPreviewToolkit);
   yield* registerImageTool(
     Build3DPreviewTool,
@@ -1073,8 +1075,9 @@ const registerBuild3dPreview = Effect.fn("McpHttpServer.registerBuild3dPreview")
         .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption)),
     (effect) =>
       effect.pipe(
-        Effect.provideService(Build3DPreview.Build3DPreview, build3dPreview),
+        Effect.provideService(ThreadBuild3D.ThreadBuild3D, builds),
         Effect.provideService(HtmlRender.HtmlRender, htmlRender),
+        Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
       ),
     "preview",
     (error) =>
@@ -1559,7 +1562,11 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
 export const layerBuild3dToolkit = imageToolRegistration(
   registerBuild3dPreview(),
   Build3DHandlers.layer,
-).pipe(Layer.provide(Build3DPreview.layer), Layer.provide(ProcessRunner.layer));
+).pipe(
+  Layer.provide(ThreadBuild3D.layer),
+  Layer.provide(Build3DPreview.layer),
+  Layer.provide(ProcessRunner.layer),
+);
 
 export const layerHtmlToolkit = Layer.mergeAll(
   toolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),

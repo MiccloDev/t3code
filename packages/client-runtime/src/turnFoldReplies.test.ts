@@ -60,6 +60,17 @@ describe("turnFoldReplies", () => {
     expect([...selectRetainedTurnFoldAssistantIds(noisySteer)]).toEqual([]);
   });
 
+  it("keeps the build an agent made before it answered", () => {
+    expect([
+      ...selectRetainedTurnFoldAssistantIds([
+        { kind: "assistant", id: "plan", text: "I'll make the lid 2 mm taller." },
+        { kind: "assistant", id: "build", text: "```t3-cad\nreturn { parts: [] };\n```" },
+        { kind: "work", toolName: "mcp__t3-code__build3d_preview" },
+        { kind: "assistant", id: "final", text: "The lid is now 8 mm tall." },
+      ]),
+    ]).toEqual(["build"]);
+  });
+
   describe("a short sign-off after an answer", () => {
     const answer = {
       kind: "assistant",

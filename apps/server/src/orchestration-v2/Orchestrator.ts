@@ -762,6 +762,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "link_request.record":
     case "feedback_request.record":
     case "handoff_request.record":
+    case "build3d.record":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -11866,6 +11867,93 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /** Records a build as its agent's message: one for each prompt, changed in place. */
+  const dispatchBuild3dRecord = Effect.fn("orchestrationV2.dispatch.build3dRecord")(function* (
+    command: Extract<OrchestrationV2InternalCommand, { readonly type: "build3d.record" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const { runId, text, threadId } = command;
+    const {
+      thread,
+      runs: [run],
+      turnItems,
+    } = yield* projectionStore
+      .getThreadRecords(threadId, ["runs", "turnItems"], {
+        runIds: [runId],
+        turnItemRunIds: [runId],
+        turnItemTypes: ["user_message"],
+        messageRoles: [],
+      })
+      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+    if (run === undefined || run.rootNodeId === null || !isActiveRun(run)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Run ${runId} is not active.`,
+      });
+    }
+    const prompt = turnItems.findLast((item) => item.type === "user_message");
+    const messageId = MessageId.make(`build3d:${prompt?.messageId ?? runId}`);
+    const turnItemId = idAllocator.derive.userTurnItem({ messageId });
+    const [existing, provider] = yield* Effect.all([
+      projectionStore.getTurnItem({ threadId, itemId: turnItemId }),
+      projectionStore.getRunProviderRecords(threadId, runId, run.rootNodeId),
+    ]).pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+    const nodeId = existing?.nodeId ?? run.rootNodeId;
+    const now = yield* DateTime.now;
+    const startedAt = existing?.startedAt ?? now;
+    const base = {
+      threadId,
+      runId,
+      nodeId,
+      providerInstanceId: run.providerInstanceId,
+      occurredAt: now,
+    };
+    const emitEvent = emit(events, command);
+    yield* emitEvent({
+      ...base,
+      type: "message.updated",
+      payload: {
+        id: messageId,
+        threadId,
+        runId,
+        nodeId,
+        role: "assistant",
+        text,
+        attachments: [],
+        streaming: false,
+        createdBy: "agent",
+        creationSource: "server",
+        createdAt: startedAt,
+        updatedAt: now,
+      },
+    });
+    yield* emitEvent({
+      ...base,
+      type: "turn-item.updated",
+      payload: {
+        id: turnItemId,
+        threadId,
+        runId,
+        nodeId,
+        providerThreadId: run.providerThreadId,
+        providerTurnId: existing?.providerTurnId ?? providerTurnForRun(provider, run)?.id ?? null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: existing?.ordinal ?? (yield* nextTurnItemOrdinal({ thread })),
+        status: "completed",
+        title: null,
+        startedAt,
+        completedAt: now,
+        updatedAt: now,
+        type: "assistant_message",
+        messageId,
+        text,
+        streaming: false,
+      },
+    });
+  });
+
   /** Records or updates the card for a feedback report the user asked the agent to send. */
   const dispatchFeedbackRequestRecord = Effect.fn("orchestrationV2.dispatch.feedbackRequestRecord")(
     function* (
@@ -17344,6 +17432,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "link_request.record":
         yield* dispatchLinkRequestRecord(command, events, effects);
+        break;
+      case "build3d.record":
+        yield* dispatchBuild3dRecord(command, events);
         break;
       default:
         return yield* dispatchUnsupported(command);

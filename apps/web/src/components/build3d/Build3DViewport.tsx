@@ -2328,6 +2328,8 @@ export function Build3DViewport(props: Build3DViewportProps) {
     const { root, entries } = buildAssemblyScene(props.spec, props.compiledMeshes);
     runtime.assemblyRoot = root;
     runtime.entries = entries;
+    // Photo Render draws from its own copy of the parts, so it starts over.
+    runtime.pathTraceKey = null;
     runtime.hover(null);
     runtime.scene.add(root);
 

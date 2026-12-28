@@ -167,6 +167,14 @@ it("keeps the model and its editors open while a CAD change builds or fails", as
 
   await click("Revert");
   await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+
+  // The agent changes the build itself, first with a script that is still building.
+  vi.mocked(compileBuild3DModelAsync).mockReturnValueOnce(new Promise(() => {}));
+  await screen.rerender(panelWithScripts(bracketScript("Shelf")));
+  await expect.element(screen.getByText("Updating…", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Bracket 60", { exact: true })).toBeVisible();
+  await screen.rerender(panelWithScripts(bracketScript("Rack")));
+  await expect.element(screen.getByText("Rack 40", { exact: true })).toBeVisible();
   expect(screen.container.querySelector("canvas")).toBe(canvas);
 });
 

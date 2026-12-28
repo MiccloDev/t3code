@@ -10,6 +10,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-execution";
 import { turnChanges } from "@t3tools/client-runtime/state/thread-repositories";
 import { COMPACT_COMMAND_PATTERN } from "@t3tools/client-runtime/state/context-window";
+import { type Build3DRevision, extractBuild3DRevisions } from "@t3tools/shared/build3d";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
   latestUnheldRun,
@@ -1109,6 +1110,21 @@ export function hasCompactableConversation(input: {
         (item.text.trim().toLowerCase() !== "/compact" || item.attachments.length > 0),
     ) ||
     (input.hasMoreHistory && input.latestUserMessageAt !== null)
+  );
+}
+
+/** The versions of a thread's 3D build. An undone turn stays in the thread, but its builds do not count. */
+export function deriveThreadBuild3DRevisions(thread: {
+  readonly runs: ReadonlyArray<Pick<ThreadStructure["runs"][number], "id" | "status">>;
+  readonly messages: ReadonlyArray<
+    Pick<ThreadStructure["messages"][number], "id" | "runId" | "role" | "text">
+  >;
+}): ReadonlyArray<Build3DRevision> {
+  const undoneRunIds = new Set(
+    thread.runs.filter(({ status }) => status === "rolled_back").map(({ id }) => id),
+  );
+  return extractBuild3DRevisions(
+    thread.messages.filter(({ runId }) => runId === null || !undoneRunIds.has(runId)),
   );
 }
 

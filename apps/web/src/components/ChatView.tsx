@@ -20,6 +20,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import {
   deriveAvailableRevertTurnCounts,
+  deriveThreadBuild3DRevisions,
   deriveThreadPendingBackgroundTasks,
   presentThreadShellFromProjection,
 } from "./ChatView.logic";
@@ -428,7 +429,6 @@ import { observeResize } from "~/lib/observeResize";
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
-import { extractBuild3DRevisions } from "./build3d/build3dSchema";
 import { rememberComposerImageBytes } from "./chat/composerAttachmentFiles";
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
@@ -3675,7 +3675,7 @@ export default function ChatView(props: ChatViewProps) {
     return embedded ? null : <NoActiveThreadState />;
   }
 
-  const build3dRevisions = extractBuild3DRevisions(serverProjection?.messages ?? []);
+  const build3dRevisions = serverProjection ? deriveThreadBuild3DRevisions(serverProjection) : [];
 
   const rightPanelContent = activeThreadRef ? (
     <RightPanelSurfaceContent

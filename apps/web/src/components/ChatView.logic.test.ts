@@ -20,6 +20,7 @@ import {
   snapshotComposerSend,
   withMessageContext,
   deriveAvailableRevertTurnCounts,
+  deriveThreadBuild3DRevisions,
   deriveThreadPendingBackgroundTasks,
   resolveProactiveTurnDiffAction,
 } from "./ChatView.logic";
@@ -530,6 +531,26 @@ describe("hasCompactableConversation", () => {
       }),
     ).toBe(false);
   });
+});
+
+it("leaves the 3D builds of undone turns out", () => {
+  const kept = { id: RunId.make("run-kept"), status: "completed" as const };
+  const undone = { id: RunId.make("run-undone"), status: "rolled_back" as const };
+  const build = (id: string, runId: RunId | null) => ({
+    id: MessageId.make(id),
+    runId,
+    role: "assistant" as const,
+    text: `\`\`\`t3-cad\nreturn cad.box([${id.length}, 1, 1]);\n\`\`\``,
+  });
+  expect(
+    deriveThreadBuild3DRevisions({
+      runs: [kept, undone],
+      messages: [build("one", null), build("three", kept.id), build("undone", undone.id)],
+    }).map(({ version, messageId }) => [version, messageId]),
+  ).toEqual([
+    [1, "one"],
+    [2, "three"],
+  ]);
 });
 
 describe("resolveThreadSwitchTimeline", () => {

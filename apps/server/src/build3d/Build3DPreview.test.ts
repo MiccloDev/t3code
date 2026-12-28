@@ -21,8 +21,9 @@ it.effect("kills a build that never finishes", () =>
     const build = yield* Build3DPreview.Build3DPreview.pipe(
       Effect.flatMap((preview) =>
         preview.compile({
+          language: "t3-cad",
           // One engine call that sorts four billion empty slots, which no script limit can stop.
-          cadScript: "const slots = []; slots.length = 2 ** 32 - 1; slots.sort();",
+          text: "const slots = []; slots.length = 2 ** 32 - 1; slots.sort();",
           appearance: "light",
         }),
       ),

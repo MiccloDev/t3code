@@ -956,66 +956,72 @@ export function extractCadScriptMetadata(rawScript: string): CadScriptMetadata {
   };
 }
 
+/** What an agent writes a build in: a `t3-cad` script or a `t3-3d` JSON spec. */
+export interface Build3DSourceText {
+  readonly language: "t3-cad" | "t3-3d";
+  readonly text: string;
+}
+
+interface Build3DBlock extends Build3DSourceText {
+  /** False for a block the agent is still writing, which can only be a message's last one. */
+  readonly closed: boolean;
+}
+
 const FENCE_CLOSED_RE = /```(t3-3d|3d-build|t3-cad)\s*\n([\s\S]*?)```/g;
 const FENCE_OPEN_RE = /```(t3-3d|3d-build|t3-cad)\s*\n([\s\S]*)$/;
+const WHOLE_FENCE_RE = /^```([\w-]*)[^\n]*\n([\s\S]*?)\n?```$/;
+
+export function findBuild3DBlocks(message: string): ReadonlyArray<Build3DBlock> {
+  const block = (language: string | undefined, body: string | undefined, closed: boolean) => {
+    const text = body?.trim();
+    if (!text) return [];
+    return [{ language: language === "t3-cad" ? "t3-cad" : "t3-3d", text, closed } as const];
+  };
+  const closed = [...message.matchAll(FENCE_CLOSED_RE)];
+  const last = closed.at(-1);
+  const open = FENCE_OPEN_RE.exec(last ? message.slice(last.index + last[0].length) : message);
+  return [
+    ...closed.flatMap((match) => block(match[1], match[2], true)),
+    ...block(open?.[1], open?.[2], false),
+  ];
+}
+
+export function formatBuild3DBlock(source: Build3DSourceText): string {
+  return `\`\`\`${source.language}\n${source.text}\n\`\`\``;
+}
+
+/** Reads a build an agent passes to a tool, which may come fenced or under the other format's name. */
+export function readBuild3DSourceText(raw: string): Build3DSourceText {
+  const trimmed = raw.replaceAll("\r\n", "\n").trim();
+  const fence = WHOLE_FENCE_RE.exec(trimmed);
+  const text = (fence?.[2] ?? trimmed).trim();
+  const isScript = fence?.[1] === "t3-cad" || (!text.startsWith("{") && /\bcad\./.test(text));
+  return { language: isScript ? "t3-cad" : "t3-3d", text };
+}
 
 export function extractBuild3DRevisions(
   messages: ReadonlyArray<{ readonly id: string; readonly role: string; readonly text: string }>,
 ): ReadonlyArray<Build3DRevision> {
   const revisions: Build3DRevision[] = [];
+  let previous: Build3DBlock | undefined;
   for (const message of messages) {
     if (message.role !== "assistant") continue;
-    FENCE_CLOSED_RE.lastIndex = 0;
-    let lastEnd = 0;
-    let match: RegExpExecArray | null = FENCE_CLOSED_RE.exec(message.text);
-    while (match !== null) {
-      lastEnd = match.index + match[0].length;
-      const lang = match[1]?.toLowerCase();
-      const body = match[2];
-      if (body) {
-        if (lang === "t3-cad") {
-          const meta = extractCadScriptMetadata(body);
-          revisions.push({
-            version: revisions.length + 1,
-            messageId: message.id,
-            kind: "cad",
-            cadScript: body.trim(),
-            spec: {
-              title: meta.title,
-              summary: meta.summary,
-              units: "mm",
-              fabrication: meta.fabrication,
-              parts: [],
-            },
-          });
-        } else {
-          const spec = parsePartialBuild3DSpec(body);
-          if (spec) {
-            revisions.push({
-              version: revisions.length + 1,
-              messageId: message.id,
-              kind: "json",
-              spec,
-            });
-          }
-        }
-      }
-      match = FENCE_CLOSED_RE.exec(message.text);
-    }
-
-    // Check trailing unclosed block for live streaming preview
-    const tail = message.text.slice(lastEnd);
-    const openMatch = FENCE_OPEN_RE.exec(tail);
-    const openLang = openMatch?.[1]?.toLowerCase();
-    const openBody = openMatch?.[2];
-    if (openBody) {
-      if (openLang === "t3-cad") {
-        const meta = extractCadScriptMetadata(openBody);
+    for (const block of findBuild3DBlocks(message.text)) {
+      const repeatsPrevious =
+        previous?.language === block.language &&
+        (block.closed ? previous.text === block.text : previous.text.startsWith(block.text));
+      if (repeatsPrevious) continue;
+      const revision = {
+        version: revisions.length + 1,
+        messageId: message.id,
+        ...(block.closed ? {} : { isStreaming: true }),
+      };
+      if (block.language === "t3-cad") {
+        const meta = extractCadScriptMetadata(block.text);
         revisions.push({
-          version: revisions.length + 1,
-          messageId: message.id,
+          ...revision,
           kind: "cad",
-          cadScript: openBody.trim(),
+          cadScript: block.text,
           spec: {
             title: meta.title,
             summary: meta.summary,
@@ -1023,20 +1029,13 @@ export function extractBuild3DRevisions(
             fabrication: meta.fabrication,
             parts: [],
           },
-          isStreaming: true,
         });
       } else {
-        const partialSpec = parsePartialBuild3DSpec(openBody);
-        if (partialSpec) {
-          revisions.push({
-            version: revisions.length + 1,
-            messageId: message.id,
-            kind: "json",
-            spec: partialSpec,
-            isStreaming: true,
-          });
-        }
+        const spec = parsePartialBuild3DSpec(block.text);
+        if (!spec) continue;
+        revisions.push({ ...revision, kind: "json", spec });
       }
+      previous = block;
     }
   }
   return revisions;

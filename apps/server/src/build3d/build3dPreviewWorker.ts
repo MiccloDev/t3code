@@ -9,7 +9,6 @@ import {
 } from "@t3tools/shared/build3d";
 import {
   compileBuild3DAssembly,
-  type Build3DSource,
   type CompiledBuild3DAssembly,
 } from "@t3tools/shared/build3dAssembly";
 import { renderCompiledBuild3DPreviewHtml } from "@t3tools/shared/build3dManifold";
@@ -17,23 +16,6 @@ import { renderCompiledBuild3DPreviewHtml } from "@t3tools/shared/build3dManifol
 import type { Build3DPreviewRequest, Build3DWorkerReply } from "./Build3DPreview.ts";
 
 type Diagnostic = Build3DWorkerReply["diagnostics"][number];
-
-function looksLikeCadScript(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (/^```t3-cad\b/i.test(trimmed)) return true;
-  const unfenced = trimmed.replace(/^```[\w-]*\s*\n/, "").trim();
-  return !unfenced.startsWith("{") && /\bcad\./.test(unfenced);
-}
-
-function rejected(message: string, previewNote?: string): Build3DWorkerReply {
-  return {
-    ok: false,
-    parseError: message,
-    summary: null,
-    diagnostics: [{ severity: "error", code: "parse-error", partIds: [], message }],
-    ...(previewNote ? { previewNote } : {}),
-  };
-}
 
 /** Reports a build from its declared boxes and cylinders, for when its solids cannot be built. */
 function previewDeclaredSpec(
@@ -98,40 +80,28 @@ function previewCompiledBuild(
   };
 }
 
-async function previewBuild(request: Build3DPreviewRequest): Promise<Build3DWorkerReply> {
-  const { appearance, specJson } = request;
-  const cadScript =
-    request.cadScript ?? (specJson && looksLikeCadScript(specJson) ? specJson : undefined);
-  let source: Build3DSource;
-  if (cadScript) {
-    source = { kind: "cad", cadScript };
-  } else if (specJson) {
-    const declared = parseAndValidateBuild3DSpec(specJson);
-    if (!declared.spec) {
-      return {
-        ok: false,
-        parseError: declared.parseError,
-        summary: null,
-        diagnostics: declared.diagnostics,
-        previewNote: "Fix JSON syntax errors before rendering the multi-angle preview.",
-      };
-    }
-    source = { kind: "json", spec: declared.spec };
-  } else {
-    return rejected("Provide either `cadScript` (t3-cad) or `specJson` (t3-3d).");
+async function previewBuild({
+  language,
+  text,
+  appearance,
+}: Build3DPreviewRequest): Promise<Build3DWorkerReply> {
+  if (language === "t3-3d") {
+    const { spec, parseError, diagnostics } = parseAndValidateBuild3DSpec(text);
+    if (!spec) return { ok: false, parseError, summary: null, diagnostics };
+    const build = await compileBuild3DAssembly({ kind: "json", spec });
+    return previewCompiledBuild(build, appearance) ?? previewDeclaredSpec(spec, appearance);
   }
-
-  const build = await compileBuild3DAssembly(source);
-  if (source.kind === "cad" && (!build.ok || !build.spec)) {
-    return rejected(
-      build.error ?? "Failed to execute t3-cad script.",
-      "Fix t3-cad script errors before rendering the multi-angle preview.",
-    );
+  const build = await compileBuild3DAssembly({ kind: "cad", cadScript: text });
+  if (!build.ok || !build.spec) {
+    const message = build.error ?? "Failed to execute t3-cad script.";
+    return {
+      ok: false,
+      parseError: message,
+      summary: null,
+      diagnostics: [{ severity: "error", code: "parse-error", partIds: [], message }],
+    };
   }
-  return (
-    previewCompiledBuild(build, appearance) ??
-    previewDeclaredSpec(source.kind === "json" ? source.spec : build.spec!, appearance)
-  );
+  return previewCompiledBuild(build, appearance) ?? previewDeclaredSpec(build.spec, appearance);
 }
 
 /** Reads a request from stdin and writes the reply to stdout, both JSON. */

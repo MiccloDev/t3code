@@ -269,6 +269,28 @@ describe("build3dManifold WASM CAD kernel", () => {
     expect(revisions[0]?.cadScript).toContain("cad.box");
   });
 
+  it("counts a build an agent repeats, whole or still being written, as the version it repeats", () => {
+    const script = (width: number) =>
+      `return { title: "Case ${width}", parts: [{ id: "a", solid: cad.box([${width}, 10, 10]) }] };`;
+    const reply = (id: string, text: string) => ({ id, role: "assistant", text });
+    const shown = reply("shown", `\`\`\`t3-cad\n${script(10)}\n\`\`\``);
+    const versions = (...messages: Parameters<typeof extractBuild3DRevisions>[0]) =>
+      extractBuild3DRevisions(messages).map(({ version, messageId }) => [version, messageId]);
+
+    expect(versions(shown, reply("again", `Done.\n\n${shown.text}`))).toEqual([[1, "shown"]]);
+    expect(versions(shown, reply("typing", shown.text.slice(0, 40)))).toEqual([[1, "shown"]]);
+    expect(
+      versions(shown, reply("wider", `\`\`\`t3-cad\n${script(12)}\n\`\`\``), {
+        ...shown,
+        id: "back",
+      }),
+    ).toEqual([
+      [1, "shown"],
+      [2, "wider"],
+      [3, "back"],
+    ]);
+  });
+
   it("supports cad.param overrides, splineSweep, beveledPocket, thread, bolt, hexGrille, snapClip, text3d, split caps and layer contours", async () => {
     const script = `
       const w = cad.param("width", 60, { min: 40, max: 100, step: 5, label: "Width", unit: "mm" });

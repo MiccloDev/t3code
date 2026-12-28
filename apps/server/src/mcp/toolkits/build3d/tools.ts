@@ -3,33 +3,51 @@ import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as Build3DPreview from "../../../build3d/Build3DPreview.ts";
+import * as ThreadBuild3D from "../../../build3d/ThreadBuild3D.ts";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
+const WholeSource = Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(256_000));
+
+// It affects only the caller's thread, so read-only sandboxes and plan mode may use it.
 export const Build3DPreviewTool = Tool.make("build3d_preview", {
   description:
-    "Compile and validate a t3-cad JavaScript CAD script (Manifold-3D and/or OpenCASCADE B-Rep cad.brep) or t3-3d JSON specification. Checks watertight geometry, exact solid-to-solid collisions, inter-part clearances (fused <0.14mm vs running fit), real material mass and Center-of-Gravity tip stability, thin walls, hinge pivots, and floor alignment, and renders a 2x2 multi-angle PNG contact sheet (Isometric, Front, Section A-A Cutaway, Top) of the exact compiled meshes so you can inspect internal cavities and wall thickness before replying.",
+    "Build or change this thread's 3D Build. The user sees each build that compiles at once in the 3D Build panel, so your reply never repeats its source. Pass `cadScript` for a new build. To change the current build, pass `edits` with only the text that changes. Returns the checks (watertight solids, collisions, clearances under 0.14mm that fuse, mass and tip-over, thin walls, hinges, floor contact) and a PNG of the exact meshes: isometric, front, section A-A cutaway and top. A source that does not compile is kept for you to fix with `edits`; the user does not see it. Call it without a source or edits to read the current source.",
   parameters: Schema.Struct({
+    edits: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          oldString: Schema.String.check(Schema.isMinLength(1)).annotate({
+            description: "Text to replace, exactly as in the source. Must occur once.",
+          }),
+          newString: Schema.String,
+          replaceAll: Schema.optional(
+            Schema.Boolean.annotate({ description: "Replace every occurrence instead." }),
+          ),
+        }),
+      ).annotate({
+        description: "Changes to the current source, applied in order. If one fails, none is.",
+      }),
+    ),
     cadScript: Schema.optional(
-      Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(256_000)).annotate({
-        description:
-          "Programmatic t3-cad JavaScript source (or fenced ```t3-cad block) using the `cad` Manifold API.",
+      WholeSource.annotate({
+        description: "A whole t3-cad script, for a new build. It replaces the current one.",
       }),
     ),
     specJson: Schema.optional(
-      Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(256_000)).annotate({
-        description: "Raw JSON (or fenced ```t3-3d block) for declarative 3D Build specs.",
-      }),
+      WholeSource.annotate({ description: "A whole t3-3d JSON spec, instead of `cadScript`." }),
     ),
     appearance: Schema.optional(
       Schema.Literals(["light", "dark"]).annotate({
-        description:
-          "Preview background theme. Defaults to light for clearest silhouette contrast.",
+        description: "Background of the PNG. Light, the default, shows outlines best.",
       }),
     ),
   }),
   success: Schema.Struct({
     ...Build3DPreview.Build3DPreviewReport.fields,
+    note: Schema.String,
+    source: Schema.optional(Schema.String),
     screenshot: Schema.optional(
       Schema.Struct({
         mimeType: Schema.Literal("image/png"),
@@ -42,14 +60,15 @@ export const Build3DPreviewTool = Tool.make("build3d_preview", {
   failure: OrchestratorMcpFailure,
   dependencies: [
     McpInvocationContext.McpInvocationContext,
-    Build3DPreview.Build3DPreview,
+    ThreadManagementService.ThreadManagementService,
+    ThreadBuild3D.ThreadBuild3D,
     HtmlRender.HtmlRender,
   ],
 })
-  .annotate(Tool.Title, "Validate & Preview 3D Build")
+  .annotate(Tool.Title, "Build & Preview 3D")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 

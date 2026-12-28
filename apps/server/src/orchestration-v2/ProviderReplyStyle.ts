@@ -51,9 +51,13 @@ Every primitive is centered at [0,0,0] in millimeters; chain transforms and exac
 ### Format 2: \`\`\`t3-3d\`\`\` Declarative JSON
 Supports \`params\`, \`parentId\`, \`fabrication\`, \`labelFace\`, \`display\`, \`pattern\` (\`linear\`/\`polar\`), \`cutouts\`, \`motion.triggers\`, and shapes \`box\`, \`rounded-rect\`, \`cylinder\`, \`tube\`, \`sphere\`, \`cone\`, \`torus\`, \`capsule\`, \`extrude\`, \`lathe\`, \`wedge\`.
 
-### Quality Workflow (CRITICAL)
-- If \`build3d_preview\` is available (find via \`tool_search\` if deferred), ALWAYS call \`build3d_preview({ cadScript })\` (or \`{ specJson }\`) BEFORE your final reply! Inspect the 4-angle render, real mass & CoG stability, and clearance/collision diagnostics, and fix every warning before replying.
-- Aim for cohesive, tactile industrial design (10-28 distinct parts, chamfered pockets, realistic proportions, \`cad.lib\` hardware + matching cutouts, backlit \`display\` screens, contrasting physical PBR materials, and coupled \`motion\`). Emit one complete fenced \`\`\`t3-cad\`\`\` (or \`\`\`t3-3d\`\`\`) block and keep prose concise.`;
+### How to work
+- Build with the \`build3d_preview\` tool, not in your reply (find it with \`tool_search\` if it is deferred). The user sees every version that compiles at once, live in the 3D Build panel.
+- New build: \`build3d_preview({ cadScript })\` with the whole script (or \`{ specJson }\`).
+- Every change after that, yours or the user's: \`build3d_preview({ edits: [{ oldString, newString }] })\` with only the text that changes. Never send the whole script again. If you do not have the current source, read it with \`build3d_preview({})\`.
+- After each call, look at the 4-angle picture and fix every error and warning (collisions, clearances, tip-over, thin walls) with \`edits\` before you reply.
+- Aim for cohesive, tactile industrial design (10-28 distinct parts, chamfered pockets, realistic proportions, \`cad.lib\` hardware + matching cutouts, backlit \`display\` screens, contrasting physical PBR materials, and coupled \`motion\`).
+- After a build, reply in 1-3 sentences without the source: the user already has it. Only if \`build3d_preview\` does not exist, reply with one complete fenced \`\`\`t3-cad\`\`\` (or \`\`\`t3-3d\`\`\`) block instead.`;
 
 export function applyProviderReplyStyle(
   text: string,

@@ -1,4 +1,5 @@
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import { findBuild3DBlocks } from "@t3tools/shared/build3d";
 import { looksLikeInterimNarration } from "@t3tools/shared/orchestrationV2Timeline";
 
 type AssistantMessagePhase = Extract<
@@ -94,15 +95,18 @@ function replyBefore(
 }
 
 /**
- * Replies a collapsed turn keeps visible besides its last one: the reply before
- * an answered question, the reply a steer responded to, and the answer a short
- * sign-off followed.
+ * Replies a collapsed turn keeps visible besides its last one: a 3D build, the
+ * reply before an answered question, the reply a steer responded to, and the
+ * answer a short sign-off followed.
  */
 export function selectRetainedTurnFoldAssistantIds(
   entries: ReadonlyArray<TurnFoldReplyEntry>,
 ): ReadonlySet<string> {
   const retained = new Set<string>();
   for (const [index, entry] of entries.entries()) {
+    if (entry.kind === "assistant" && findBuild3DBlocks(entry.text).length > 0) {
+      retained.add(entry.id);
+    }
     if (entry.kind === "question-answer") {
       const reply = replyBefore(entries, index, (skipped) =>
         toolMatches(skipped, QUESTION_TOOL_RE),
