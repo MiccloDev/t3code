@@ -173,20 +173,21 @@ export function captureTableLight(renderer: THREE.WebGLRenderer): THREE.WebGLRen
   return light;
 }
 
-/** A view in pixels, with the height that controls cover along its bottom edge. */
+/** A view in pixels, with the heights that controls cover along its bottom and top edges. */
 export interface ViewSize {
   readonly width: number;
   readonly height: number;
   readonly covered: number;
+  readonly coveredTop?: number;
 }
 
 const MARGIN = 26;
 
 /** The size of the view that is left clear, inside its margins. */
-export function clearSize({ width, height, covered }: ViewSize) {
+export function clearSize({ width, height, covered, coveredTop = 0 }: ViewSize) {
   return {
     width: Math.max(width * 0.6, width - MARGIN * 2),
-    height: Math.max(height * 0.5, height - covered - MARGIN * 2),
+    height: Math.max(height * 0.5, height - covered - coveredTop - MARGIN * 2),
   };
 }
 
@@ -205,7 +206,7 @@ export function fitCamera(
   const clear = clearSize(view);
   const lens = Math.tan((camera.fov * TO_RADIANS) / 2);
   // The edges of the clear area as slopes away from the line of sight.
-  const top = lens * (1 - (2 * MARGIN) / view.height);
+  const top = lens * (1 - (2 * (MARGIN + (view.coveredTop ?? 0))) / view.height);
   const bottom = top - (lens * 2 * clear.height) / view.height;
   const side = (lens * clear.width) / view.height;
   const reach = (axis: THREE.Vector3, slope: number) =>

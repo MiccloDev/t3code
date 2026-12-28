@@ -41,6 +41,9 @@ const whole = (text: string) =>
 const edit = (oldString: string, newString: string) =>
   ({ type: "edit", edits: [{ oldString, newString }] }) as const;
 
+const add = (add: string, ...edits: ReadonlyArray<{ oldString: string; newString: string }>) =>
+  ({ type: "edit", edits, add }) as const;
+
 /** Builds every source that does not say "broken". */
 const layerEngine = Layer.mock(Build3DPreview.Build3DPreview)({
   compile: ({ text }) => {
@@ -252,6 +255,28 @@ it.effect(
         ]);
       }),
     ),
+);
+
+it.effect("grows a script that makes its parts as it runs, after changing what is there", () =>
+  onThread((thread) =>
+    Effect.gen(function* () {
+      yield* thread.startTurn("Build a cassette player");
+      yield* thread.change(whole("return cad.box(size);"));
+      const ended = yield* Effect.flip(thread.change(add("cad.part(key);")));
+      assert.equal(ended._tag, "Build3DCannotGrowError");
+
+      yield* thread.change(whole("cad.part(shell);\n"));
+      yield* thread.change(add("\ncad.part(key);\n", { oldString: "shell", newString: "case" }));
+      assert.deepEqual(yield* thread.versions, ["cad.part(case);\n\ncad.part(key);"]);
+
+      const failed = yield* thread.change(add("cad.part(broken);"));
+      assert.equal(failed.outcome, "kept");
+      yield* thread.change(edit("broken", "lid"));
+      assert.deepEqual(yield* thread.versions, [
+        "cad.part(case);\n\ncad.part(key);\n\ncad.part(lid);",
+      ]);
+    }),
+  ),
 );
 
 it.effect("does not show a build without a turn to show it in", () =>

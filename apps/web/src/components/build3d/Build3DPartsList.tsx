@@ -136,7 +136,7 @@ export function Build3DPartsList(props: {
       {spec.build?.notes ? (
         <section>
           <h3 className="font-semibold">{gt`Print Notes`}</h3>
-          <p className="mt-1 text-muted-foreground">{spec.build.notes}</p>
+          <p className="mt-1 whitespace-pre-line text-muted-foreground">{spec.build.notes}</p>
         </section>
       ) : null}
     </aside>

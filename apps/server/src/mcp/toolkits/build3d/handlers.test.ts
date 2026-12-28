@@ -123,7 +123,7 @@ describe("build3d_preview MCP tool", () => {
   );
 
   it.effect(
-    "compiles t3-cad scripts with Manifold-3D and OpenCASCADE and returns exact metrics + Section A-A cutaway PNG",
+    "compiles t3-cad scripts with Manifold-3D and OpenCASCADE and returns exact metrics + PNG",
     () => {
       const pages: Array<unknown> = [];
       return Effect.gen(function* () {
@@ -150,7 +150,7 @@ describe("build3d_preview MCP tool", () => {
         assert.isTrue(report.summary.estimatedPlaGrams > 1);
         assert.isTrue(report.summary.totalMassGrams > 1);
         assert.isTrue(report.summary.totalTriangles > 100);
-        assert.include(pages[0], "Section A-A Cutaway");
+        assert.include(pages[0], "CAD Enclosure");
         assert.isTrue(hasPicture);
       }).pipe(Effect.provide(testLayer(pages)));
     },
@@ -174,7 +174,7 @@ describe("build3d_preview MCP tool", () => {
       assert.deepEqual(shown, []);
 
       const both = yield* preview({ cadScript, edits: [{ oldString: "8", newString: "9" }] });
-      assert.include(both.error, "Pass only one of");
+      assert.include(both.error, "replace the whole build");
       const misfit = yield* preview({ edits: [{ oldString: "cone", newString: "cylinder" }] });
       assert.include(misfit.error, "Edit 1 of 1 does not fit");
 

@@ -49,6 +49,7 @@ import {
   type StressLoadDirection,
 } from "./build3dGeometry";
 import type { Build3DStudioPreset } from "./build3dMaterials";
+import { movePart, releasePart, tapPart, UNTOUCHED } from "./build3dMotion";
 import type { Build3DTryScene } from "./build3dScenes";
 import {
   diffBuild3DSpecs,
@@ -125,6 +126,8 @@ const STAND_IN_SPEC: Build3DSpec = {
     material,
   })),
 };
+
+const TAP_SOUNDS = { slide: "click", hinge: "latch", spin: "detent" } as const;
 
 const NO_CAD_EDITS: CadEdits = { buildKey: "", params: {}, script: null, draft: null };
 
@@ -293,9 +296,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
   const [tryScene, setTryScene] = useState<Build3DTryScene>("desk");
   const [soundEnabled, setSoundEnabled] = useState(false);
   const lastDetentSoundMsRef = useRef(0);
-  const [motionValues, setMotionValues] = useState<Readonly<Record<string, number>>>({});
-  const [spinningPartIds, setSpinningPartIds] = useState<ReadonlySet<string>>(new Set());
-  const [poweredOffPartIds, setPoweredOffPartIds] = useState<ReadonlySet<string>>(new Set());
+  const [motion, setMotion] = useState(UNTOUCHED);
   const [playingMotion, setPlayingMotion] = useState(false);
   const [movedPartId, setMovedPartId] = useState<string | null>(null);
   const motionReadoutRef = useRef<HTMLSpanElement | null>(null);
@@ -316,6 +317,8 @@ export function Build3DPanel(props: Build3DPanelProps) {
   } | null>(null);
 
   const viewportHandleRef = useRef<Build3DViewportHandle | null>(null);
+  const controlsRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
 
   const baseCadScript = activeRevision
     ? activeRevision.kind === "cad"
@@ -504,7 +507,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
     setPathTraceSamples(0);
     if (tab !== "try") {
       setPlayingMotion(false);
-      setSpinningPartIds(new Set());
+      setMotion((state) => ({ ...state, spinningIds: UNTOUCHED.spinningIds }));
     }
   };
 
@@ -579,7 +582,10 @@ export function Build3DPanel(props: Build3DPanelProps) {
     }));
   };
 
-  const setMotionValue = (partId: string, value: number) => {
+  // The readout follows the part a person moves, not the ones its triggers move along.
+  const handleMovePart = (partId: string, value: number) => {
+    if (!spec) return;
+    setMovedPartId(partId);
     if (soundEnabled) {
       const now = performance.now();
       if (now - lastDetentSoundMsRef.current > 55) {
@@ -587,89 +593,21 @@ export function Build3DPanel(props: Build3DPanelProps) {
         playMechanicalSound("detent");
       }
     }
-    setMotionValues((prev) => {
-      const next: Record<string, number> = { ...prev, [partId]: value };
-      const sourcePart = spec?.parts.find((item) => item.id === partId);
-      if (sourcePart?.motion?.triggers) {
-        for (const trigger of sourcePart.motion.triggers) {
-          if (trigger.mode === "follow") {
-            next[trigger.targetPartId] = value * (trigger.ratio ?? 1);
-          }
-        }
-      }
-      return next;
-    });
+    setMotion((state) => movePart(spec, state, partId, value));
   };
 
-  const triggerPartMotion = (partId: string) => {
-    if (!spec) return;
-    const part = spec.parts.find((item) => item.id === partId);
-    if (!part?.motion) return;
-
-    if (part.motion.type === "slide") {
-      if (soundEnabled) playMechanicalSound("click");
-      const springBack = part.motion.springBack !== false;
-      const nextVal = springBack ? 1 : (motionValues[partId] ?? 0) > 0.5 ? 0 : 1;
-      setMotionValue(partId, nextVal);
-      if (springBack) {
-        setTimeout(() => setMotionValue(partId, 0), 300);
-      }
-    } else if (part.motion.type === "hinge") {
-      if (soundEnabled) playMechanicalSound("latch");
-      setMotionValue(partId, (motionValues[partId] ?? 0) > 0.5 ? 0 : 1);
-    } else if (part.motion.type === "spin") {
-      if (soundEnabled) playMechanicalSound("detent");
-      setSpinningPartIds((prev) => {
-        const next = new Set(prev);
-        if (next.has(partId)) next.delete(partId);
-        else next.add(partId);
-        return next;
-      });
-    }
-
-    // Apply coupled motion triggers (e.g., Play spins reels, Power toggles OLED/LED, Stop halts reels).
-    if (part.motion.triggers && part.motion.triggers.length > 0) {
-      for (const trigger of part.motion.triggers) {
-        if (trigger.mode === "power") {
-          setPoweredOffPartIds((prev) => {
-            const next = new Set(prev);
-            if (next.has(trigger.targetPartId)) next.delete(trigger.targetPartId);
-            else next.add(trigger.targetPartId);
-            return next;
-          });
-        } else if (trigger.mode === "spin") {
-          setSpinningPartIds((prev) => {
-            const next = new Set(prev);
-            next.add(trigger.targetPartId);
-            return next;
-          });
-        } else if (trigger.mode === "stop") {
-          setPlayingMotion(false);
-          setSpinningPartIds((prev) => {
-            const next = new Set(prev);
-            next.delete(trigger.targetPartId);
-            return next;
-          });
-        } else if (trigger.mode === "release") {
-          setMotionValue(trigger.targetPartId, 0);
-        } else if (trigger.mode === "toggle") {
-          setMotionValues((prev) => ({
-            ...prev,
-            [trigger.targetPartId]: (prev[trigger.targetPartId] ?? 0) > 0.5 ? 0 : 1,
-          }));
-        }
-      }
-    }
-  };
-
-  // The readout follows the part a person moves, not the ones its triggers move along.
-  const movePart = (partId: string, value: number) => {
+  const handleTapPart = (partId: string) => {
+    const part = spec?.parts.find((item) => item.id === partId);
+    if (!spec || !part?.motion) return;
     setMovedPartId(partId);
-    setMotionValue(partId, value);
-  };
-  const operatePart = (partId: string) => {
-    setMovedPartId(partId);
-    triggerPartMotion(partId);
+    if (soundEnabled) playMechanicalSound(TAP_SOUNDS[part.motion.type]);
+    const { state, pressedIds, stopsMotion } = tapPart(spec, motion, partId);
+    setMotion(state);
+    if (stopsMotion) setPlayingMotion(false);
+    if (pressedIds.length === 0) return;
+    setTimeout(() => {
+      setMotion((current) => pressedIds.reduce((next, id) => releasePart(spec, next, id), current));
+    }, 300);
   };
 
   const captureStudioRender = async () => {
@@ -767,7 +705,6 @@ export function Build3DPanel(props: Build3DPanelProps) {
       }}
       turntable={turntable}
       showCenterOfMass={showCenterOfMass}
-      poweredOffPartIds={poweredOffPartIds}
       tryScene={tryScene}
       toolMode={toolMode}
       gizmoMode={activeTab === "editor" ? gizmoMode : "none"}
@@ -785,8 +722,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
       stressPartId={stressPartId}
       stressLoadNewtons={stressLoadNewtons}
       stressDirection={stressDirection}
-      motionValues={motionValues}
-      spinningPartIds={spinningPartIds}
+      motion={motion}
       playingMotion={activeTab === "try" && playingMotion}
       showAllCallouts={showAllCallouts}
       movedPartId={movedPartId}
@@ -795,13 +731,15 @@ export function Build3DPanel(props: Build3DPanelProps) {
       changePin={activeTab === "editor" ? changePin : null}
       cameraPresetRequest={cameraPresetRequest}
       viewportHandleRef={viewportHandleRef}
+      controlsRef={controlsRef}
+      toolbarRef={toolbarRef}
       onSelectPart={(id) => {
         setSelectedPartId(id);
         if (highlightedPartIds.size > 0) setHighlightedPartIds(new Set());
       }}
       onTransformPart={handleTransformPart}
-      onSetMotionValue={movePart}
-      onTriggerPartMotion={operatePart}
+      onSetMotionValue={handleMovePart}
+      onTriggerPartMotion={handleTapPart}
       onMeasurementChange={setMeasurement}
       onChangePin={setChangePin}
       onStressSummary={(next) =>
@@ -1175,7 +1113,10 @@ export function Build3DPanel(props: Build3DPanelProps) {
           {/* Top-right floating viewport controls + stacked right drawers */}
           {activeTab === "editor" ? (
             <div className="pointer-events-none absolute top-3 right-3 bottom-20 z-10 flex max-w-[calc(100%-10rem)] flex-col items-end gap-2">
-              <div className="pointer-events-auto flex shrink-0 flex-wrap items-center justify-end gap-1 rounded-lg border border-border bg-card/90 p-1 backdrop-blur">
+              <div
+                ref={toolbarRef}
+                className="pointer-events-auto flex shrink-0 flex-wrap items-center justify-end gap-1 rounded-lg border border-border bg-card/90 p-1 backdrop-blur"
+              >
                 <button
                   type="button"
                   onClick={() => triggerCameraPreset("iso")}
@@ -1805,7 +1746,10 @@ export function Build3DPanel(props: Build3DPanelProps) {
 
           {/* Bottom floating bar */}
           {activeTab === "editor" ? (
-            <div className="pointer-events-auto absolute bottom-3 left-1/2 z-10 flex max-w-[95%] -translate-x-1/2 flex-col items-center gap-1.5">
+            <div
+              ref={controlsRef}
+              className="pointer-events-auto absolute bottom-3 left-1/2 z-10 flex max-w-[95%] -translate-x-1/2 flex-col items-center gap-1.5"
+            >
               {toolMode === "measure" ? (
                 <div className="flex items-center gap-2 rounded-lg border border-border bg-card/95 px-3 py-1 text-2xs text-foreground shadow-lg backdrop-blur">
                   {measurement && measurement.distanceMm > 0 ? (
@@ -2012,9 +1956,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
               onPlayingChange={setPlayingMotion}
               onRestart={() => {
                 setPlayingMotion(false);
-                setSpinningPartIds(new Set());
-                setPoweredOffPartIds(new Set());
-                setMotionValues({});
+                setMotion(UNTOUCHED);
                 setMovedPartId(null);
                 setAnalysisMode("none");
                 triggerCameraPreset("iso");
@@ -2033,9 +1975,9 @@ export function Build3DPanel(props: Build3DPanelProps) {
               onTogglePathTrace={togglePathTrace}
               movedPartId={movedPartId}
               motionReadoutRef={motionReadoutRef}
-              motionValues={motionValues}
-              onSetMotionValue={movePart}
-              onTriggerPartMotion={operatePart}
+              motionValues={motion.values}
+              onSetMotionValue={handleMovePart}
+              onTriggerPartMotion={handleTapPart}
               analysisMode={analysisMode}
               onAnalysisModeChange={(mode) => {
                 setPathTrace(false);

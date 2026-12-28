@@ -6,13 +6,18 @@ import Module, {
   type Vec2,
 } from "manifold-3d";
 import {
+  attachPlacedParts,
   expandPatternInstances,
+  findIgnoredBuild3DFields,
   inferPartFabrication,
   parseBuild3DDisplay,
   parseBuild3DGuide,
   parseBuild3DMotion,
   parseBuild3DStress,
   resolveSpecWorldTransforms,
+  VALID_LABEL_FACES,
+  VALID_MATERIALS,
+  VALID_PART_FABRICATIONS,
   validateBuild3DSpec,
   type Aabb3,
   type Build3DCutout,
@@ -59,11 +64,14 @@ export interface CompiledBuild3DResult {
   readonly parts: ReadonlyArray<CompiledBuild3DPart>;
   readonly paramDefs?: ReadonlyArray<CadParamDefinition> | undefined;
   readonly usedBrep?: boolean | undefined;
+  /** What the script says that nothing reads, for the agent that wrote it. */
+  readonly ignored?: ReadonlyArray<string> | undefined;
 }
 
 const MAX_CAD_OPS = 3600;
 const MAX_PART_TRIANGLES = 500_000;
 const MAX_ROUND_SEGMENTS = 512;
+const MAX_COPIES = 360;
 const DEG_TO_RAD = Math.PI / 180;
 
 let manifoldPromise: Promise<ManifoldToplevel> | null = null;
@@ -95,6 +103,8 @@ class ManifoldScope {
   readonly wasm: ManifoldToplevel;
   private readonly manifolds = new Set<Manifold>();
   private readonly sections = new Set<CrossSection>();
+  /** What the script asked for that the kernel left out. */
+  readonly ignored = new Set<string>();
   private opCount = 0;
 
   constructor(wasm: ManifoldToplevel) {
@@ -691,6 +701,152 @@ function makeExtrudePolygonManifold(
   );
 }
 
+const EDGE_STEPS = 3;
+
+/**
+ * Extrudes an outline around z = 0 with rounded front and back edges. Every layer is the outline
+ * moved inwards, so notches and holes keep their shape, which a hull of the layers would fill.
+ */
+function makeSoftExtrusion(
+  scope: ManifoldScope,
+  section: CrossSection,
+  depth: number,
+  edge: number,
+): Manifold {
+  const area = section.area();
+  for (let radius = Math.min(edge, depth * 0.45); radius > 0.05; radius *= 0.6) {
+    // Moved inwards, a corner tighter than the edge would fold over, so round it first.
+    const shrunk = scope.trackCS(section.offset(-radius * 1.1, "Round", 2, 24));
+    const outline = scope.trackCS(shrunk.offset(radius * 1.1, "Round", 2, 24));
+    // A bar too thin for this edge would vanish with its corners.
+    if (outline.area() < area * 0.97 || outline.numContour() !== section.numContour()) continue;
+
+    const inwards = new Map<string, readonly [number, number]>();
+    const keyOf = (x: number, y: number) => `${x.toFixed(4)} ${y.toFixed(4)}`;
+    for (const contour of outline.toPolygons()) {
+      for (const [index, [x, y]] of contour.entries()) {
+        const [beforeX, beforeY] = contour.at(index - 1)!;
+        const [afterX, afterY] = contour[(index + 1) % contour.length]!;
+        const before = Math.hypot(x - beforeX, y - beforeY) || 1;
+        const after = Math.hypot(afterX - x, afterY - y) || 1;
+        // The material is on the left of an outline, and on the left of a hole's too.
+        const n0 = [-(y - beforeY) / before, (x - beforeX) / before] as const;
+        const n1 = [-(afterY - y) / after, (afterX - x) / after] as const;
+        const spread = Math.max(0.35, 1 + n0[0] * n1[0] + n0[1] * n1[1]);
+        inwards.set(keyOf(x, y), [(n0[0] + n1[0]) / spread, (n0[1] + n1[1]) / spread]);
+      }
+    }
+    const lastLayer = EDGE_STEPS * 2 + 1;
+    const layers = scope.trackM(outline.extrude(lastLayer, lastLayer - 1));
+    return scope.trackM(
+      layers.warp((vertex) => {
+        const layer = Math.round(vertex[2]);
+        const fromFace = Math.min(layer, lastLayer - layer);
+        const angle = (fromFace / EDGE_STEPS) * (Math.PI / 2);
+        const [dx, dy] = inwards.get(keyOf(vertex[0], vertex[1])) ?? [0, 0];
+        const inset = radius * (1 - Math.sin(angle));
+        const height = depth / 2 - radius * (1 - Math.cos(angle));
+        vertex[0] += dx * inset;
+        vertex[1] += dy * inset;
+        vertex[2] = layer === fromFace ? -height : height;
+      }),
+    );
+  }
+  return scope.trackM(section.extrude(depth, 0, 0, 1, true));
+}
+
+type Axis = "x" | "y" | "z";
+type Range = readonly [number, number];
+type Vec3 = readonly [number, number, number];
+
+const middleOf = ([from, to]: Range) => (from + to) / 2;
+const lengthOf = ([from, to]: Range) => Math.max(0.05, Math.abs(to - from));
+
+/** The kernel takes any value as a number and only fails later, far from the line that gave it. */
+function expectNumbers(value: unknown, count: number, message: string): void {
+  if (!Array.isArray(value) || value.length !== count || !value.every(Number.isFinite)) {
+    throw new TypeError(message);
+  }
+}
+
+/** Lays a solid made along z out along another axis, with its outline facing that way. */
+function layAlong(scope: ManifoldScope, solid: Manifold, axis: Axis): Manifold {
+  if (axis === "z") return solid;
+  // Column by column: where the solid's own x, y and z go.
+  return scope.trackM(
+    solid.transform(
+      axis === "y"
+        ? [1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1]
+        : [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1],
+    ),
+  );
+}
+
+function makeBlock(
+  scope: ManifoldScope,
+  x: Range,
+  y: Range,
+  z: Range,
+  { corner = 0, bevel = 0, axis = "z" }: { corner?: number; bevel?: number; axis?: Axis } = {},
+): Manifold {
+  for (const range of [x, y, z]) {
+    expectNumbers(range, 2, "cad.block needs [x0, x1], [y0, y1], [z0, z1].");
+  }
+  const [w, h, d] = [lengthOf(x), lengthOf(y), lengthOf(z)];
+  const solid =
+    corner <= 0.05
+      ? makeRoundedBoxManifold(scope, w, h, d, bevel)
+      : axis === "y"
+        ? layAlong(scope, makeRoundedPlateManifold(scope, w, d, h, corner, bevel), "y")
+        : axis === "x"
+          ? layAlong(scope, makeRoundedPlateManifold(scope, d, h, w, corner, bevel), "x")
+          : makeRoundedPlateManifold(scope, w, h, d, corner, bevel);
+  return scope.trackM(solid.translate([middleOf(x), middleOf(y), middleOf(z)]));
+}
+
+function makeRod(
+  scope: ManifoldScope,
+  radius: number,
+  from: Vec3,
+  to: Vec3,
+  options: { endRadius?: number; bore?: number; bevel?: number; segments?: number } = {},
+): Manifold {
+  const { CrossSection: CS } = scope.wasm;
+  for (const point of [from, to]) {
+    expectNumbers(point, 3, "cad.rod needs a radius and two points: r, [x, y, z], [x, y, z].");
+  }
+  const along = [to[0] - from[0], to[1] - from[1], to[2] - from[2]] as const;
+  const length = Math.hypot(...along);
+  if (!(length > 0.01)) throw new Error("cad.rod needs two points that are apart.");
+  const start = Math.max(0.05, radius);
+  const end = Math.max(0, options.endRadius ?? start);
+  const edge = Math.min(Math.max(0, options.bevel ?? 0), length * 0.45, Math.min(start, end) * 0.9);
+  const profile: SimplePolygon = [[0, 0]];
+  for (const [r, z, side] of [
+    [start, 0, 1],
+    [end, length, -1],
+  ] as const) {
+    const corner = Array.from({ length: edge > 0.03 ? 5 : 1 }, (_, step): Vec2 => {
+      const angle = (step / 4) * (Math.PI / 2);
+      const inset = edge > 0.03 ? edge : 0;
+      return [r - inset * (1 - Math.sin(angle)), z + side * inset * (1 - Math.cos(angle))];
+    });
+    profile.push(...(side > 0 ? corner : corner.reverse()));
+  }
+  profile.push([0, length]);
+  const segments = Math.round(options.segments ?? Math.min(96, Math.max(32, start * 2.4)));
+  let solid = scope.trackM(scope.trackCS(new CS([profile])).revolve(Math.max(3, segments)));
+  if (options.bore) {
+    const bore = scope.trackM(
+      scope.wasm.Manifold.cylinder(length + 2, options.bore, options.bore, Math.max(24, segments)),
+    );
+    solid = scope.trackM(solid.subtract(scope.trackM(bore.translate([0, 0, -1]))));
+  }
+  const tilt = Math.acos(along[2] / length) / DEG_TO_RAD;
+  const turn = Math.atan2(along[1], along[0]) / DEG_TO_RAD;
+  return scope.trackM(solid.rotate([0, tilt, turn]).translate([from[0], from[1], from[2]]));
+}
+
 function makeCutoutManifold(scope: ManifoldScope, cutout: Build3DCutout): Manifold {
   const [w, h, d] = cutout.size;
   switch (cutout.shape) {
@@ -866,6 +1022,13 @@ export async function compileDeclarativeSpecWithManifold(
   }
 }
 
+/** Scripts write both `(x, y, z)` and `([x, y, z])`. */
+function readVec3(x: number | Vec3, y: number, z: number): [number, number, number] {
+  const vector = typeof x === "number" ? [x, y, z] : x;
+  expectNumbers(vector, 3, "This needs three numbers: x, y, z.");
+  return [vector[0]!, vector[1]!, vector[2]!];
+}
+
 class CadSolid {
   private readonly scope: ManifoldScope;
   readonly raw: Manifold;
@@ -875,23 +1038,24 @@ class CadSolid {
     this.raw = raw;
   }
 
-  move(x: number, y = 0, z = 0): CadSolid {
-    return new CadSolid(this.scope, this.scope.trackM(this.raw.translate([x, y, z])));
+  move(x: number | Vec3, y = 0, z = 0): CadSolid {
+    return new CadSolid(this.scope, this.scope.trackM(this.raw.translate(readVec3(x, y, z))));
   }
 
-  translate(x: number, y = 0, z = 0): CadSolid {
+  translate(x: number | Vec3, y = 0, z = 0): CadSolid {
     return this.move(x, y, z);
   }
 
-  rotate(rxDeg: number, ryDeg = 0, rzDeg = 0): CadSolid {
+  rotate(x: number | Vec3, y = 0, z = 0): CadSolid {
     return new CadSolid(
       this.scope,
-      applyPosRotManifold(this.scope, this.raw, [0, 0, 0], [rxDeg, ryDeg, rzDeg]),
+      applyPosRotManifold(this.scope, this.raw, [0, 0, 0], readVec3(x, y, z)),
     );
   }
 
-  scale(sx: number, sy = sx, sz = sx): CadSolid {
-    return new CadSolid(this.scope, this.scope.trackM(this.raw.scale([sx, sy, sz])));
+  scale(x: number | Vec3, y?: number, z?: number): CadSolid {
+    const factors = typeof x === "number" ? readVec3(x, y ?? x, z ?? x) : readVec3(x, 1, 1);
+    return new CadSolid(this.scope, this.scope.trackM(this.raw.scale(factors)));
   }
 
   mirror(normal: readonly [number, number, number]): CadSolid {
@@ -1312,48 +1476,51 @@ function makeBoltYManifold(
   return scope.trackM(headWithSocket.add(shaftShifted));
 }
 
+/** Honeycomb holes that fill a rectangle from its middle, the same on every side. */
 function makeHexGrilleManifold(
   scope: ManifoldScope,
   w: number,
   h: number,
   depth: number,
   cellRadius = 2.6,
-  wall = 1.2,
+  wallMm = 1.2,
 ): Manifold {
-  const { CrossSection: CS } = scope.wasm;
   const r = Math.max(0.8, cellRadius);
-  const spacing = r * 2 + Math.max(0.5, wall);
-  const dx = spacing * 0.8660254;
-  const dy = spacing;
-  const hexPoly: SimplePolygon = [];
-  for (let i = 0; i < 6; i += 1) {
-    const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
-    hexPoly.push([Math.cos(a) * r, Math.sin(a) * r]);
+  const wall = Math.max(0.5, wallMm);
+  const pitch = r * Math.sqrt(3) + wall;
+  const countIn = (room: number, step: number) => Math.max(1, Math.floor(room / step + 1.001));
+  const rows = countIn(h - r * Math.sqrt(3), pitch);
+  // Every other column sits half a cell lower, so that they reach into each other.
+  const columnStep = rows > 1 ? (pitch * Math.sqrt(3)) / 2 : r * 2 + wall;
+  const fitting = countIn(w - r * 2, columnStep);
+  const columns = rows > 1 && fitting % 2 === 0 ? fitting - 1 : fitting;
+  if (columns * rows > MAX_COPIES) {
+    scope.ignored.add(`cad.hexGrille makes ${MAX_COPIES} holes at most, so they were made larger.`);
+    const larger = Math.sqrt((columns * rows) / MAX_COPIES) * 1.03;
+    return makeHexGrilleManifold(scope, w, h, depth, r * larger, wall * larger);
   }
-  const baseHex = scope.trackCS(new CS([hexPoly]));
-  const cells: CrossSection[] = [];
-  const halfW = w / 2 - r;
-  const halfH = h / 2 - r;
-  let col = 0;
-  for (let x = -halfW; x <= halfW + 0.01; x += dx) {
-    const yOffset = col % 2 === 0 ? 0 : dy / 2;
-    for (let y = -halfH + yOffset; y <= halfH + 0.01; y += dy) {
-      if (cells.length >= 96) break;
-      cells.push(scope.trackCS(baseHex.translate([x, y])));
+  const cells: SimplePolygon[] = [];
+  for (let column = 0; column < columns; column += 1) {
+    const x = (column - (columns - 1) / 2) * columnStep;
+    const inColumn = column % 2 === 0 ? rows : Math.max(1, rows - 1);
+    for (let row = 0; row < inColumn; row += 1) {
+      const y = (row - (inColumn - 1) / 2) * pitch;
+      cells.push(
+        Array.from({ length: 6 }, (_, corner) => {
+          const angle = (corner / 3) * Math.PI;
+          return [x + Math.cos(angle) * r, y + Math.sin(angle) * r];
+        }),
+      );
     }
-    col += 1;
   }
-  if (cells.length === 0) {
-    return scope.trackM(baseHex.extrude(Math.max(0.5, depth), 0, 0, 1, true));
-  }
-  const unionCS = cells.length === 1 ? cells[0]! : scope.trackCS(CS.union(cells));
-  return scope.trackM(unionCS.extrude(Math.max(0.5, depth), 0, 0, 1, true));
+  const outline = scope.trackCS(new scope.wasm.CrossSection(cells));
+  return scope.trackM(outline.extrude(Math.max(0.5, depth), 0, 0, 1, true));
 }
 
+type Outline = ReadonlyArray<readonly [number, number]>;
+
 // Geometric single-stroke vector glyphs on a normalized [0..1] x [0..1] grid for crisp 3D CAD typography
-const VECTOR_GLYPHS: Readonly<
-  Record<string, ReadonlyArray<ReadonlyArray<readonly [number, number]>>>
-> = {
+const VECTOR_GLYPHS: Readonly<Record<string, ReadonlyArray<Outline>>> = {
   A: [
     [
       [0, 0],
@@ -1836,7 +2003,305 @@ const VECTOR_GLYPHS: Readonly<
       [0.95, 0.04],
     ],
   ],
+  "%": [
+    [
+      [0.16, 0],
+      [0.84, 1],
+    ],
+    [
+      [0.18, 0.78],
+      [0.2, 0.8],
+    ],
+    [
+      [0.8, 0.2],
+      [0.82, 0.22],
+    ],
+  ],
+  "°": [
+    [
+      [0.3, 0.98],
+      [0.56, 0.98],
+      [0.62, 0.84],
+      [0.56, 0.7],
+      [0.3, 0.7],
+      [0.24, 0.84],
+      [0.3, 0.98],
+    ],
+  ],
+  "&": [
+    [
+      [0.96, 0],
+      [0.2, 0.72],
+      [0.2, 0.88],
+      [0.38, 1],
+      [0.58, 0.88],
+      [0.58, 0.74],
+      [0.04, 0.34],
+      [0.04, 0.14],
+      [0.26, 0],
+      [0.56, 0],
+      [0.92, 0.4],
+    ],
+  ],
+  "'": [
+    [
+      [0.5, 1],
+      [0.5, 0.76],
+    ],
+  ],
+  '"': [
+    [
+      [0.32, 1],
+      [0.32, 0.76],
+    ],
+    [
+      [0.68, 1],
+      [0.68, 0.76],
+    ],
+  ],
+  ",": [
+    [
+      [0.52, 0.06],
+      [0.4, -0.14],
+    ],
+  ],
+  "!": [
+    [
+      [0.5, 1],
+      [0.5, 0.34],
+    ],
+    [
+      [0.49, 0.04],
+      [0.51, 0.04],
+    ],
+  ],
+  "?": [
+    [
+      [0.06, 0.8],
+      [0.28, 1],
+      [0.7, 1],
+      [0.92, 0.8],
+      [0.92, 0.66],
+      [0.5, 0.44],
+      [0.5, 0.32],
+    ],
+    [
+      [0.49, 0.04],
+      [0.51, 0.04],
+    ],
+  ],
+  "(": [
+    [
+      [0.68, 1.04],
+      [0.4, 0.78],
+      [0.4, 0.22],
+      [0.68, -0.04],
+    ],
+  ],
+  ")": [
+    [
+      [0.32, 1.04],
+      [0.6, 0.78],
+      [0.6, 0.22],
+      [0.32, -0.04],
+    ],
+  ],
+  "=": [
+    [
+      [0.14, 0.66],
+      [0.86, 0.66],
+    ],
+    [
+      [0.14, 0.34],
+      [0.86, 0.34],
+    ],
+  ],
+  "<": [
+    [
+      [0.86, 0.86],
+      [0.14, 0.5],
+      [0.86, 0.14],
+    ],
+  ],
+  ">": [
+    [
+      [0.14, 0.86],
+      [0.86, 0.5],
+      [0.14, 0.14],
+    ],
+  ],
+  "#": [
+    [
+      [0.34, 0.06],
+      [0.42, 0.94],
+    ],
+    [
+      [0.62, 0.06],
+      [0.7, 0.94],
+    ],
+    [
+      [0.08, 0.68],
+      [0.96, 0.68],
+    ],
+    [
+      [0.04, 0.32],
+      [0.92, 0.32],
+    ],
+  ],
+  "*": [
+    [
+      [0.5, 0.94],
+      [0.5, 0.46],
+    ],
+    [
+      [0.26, 0.82],
+      [0.74, 0.58],
+    ],
+    [
+      [0.74, 0.82],
+      [0.26, 0.58],
+    ],
+  ],
+  "×": [
+    [
+      [0.16, 0.24],
+      [0.84, 0.7],
+    ],
+    [
+      [0.16, 0.7],
+      [0.84, 0.24],
+    ],
+  ],
+  "✓": [
+    [
+      [0, 0.45],
+      [0.34, 0.1],
+      [1, 0.9],
+    ],
+  ],
+  "·": [
+    [
+      [0.49, 0.5],
+      [0.51, 0.5],
+    ],
+  ],
+  "⏻": [
+    [
+      [0.5, 1],
+      [0.5, 0.52],
+    ],
+    Array.from({ length: 25 }, (_, index) => {
+      const angle = ((130 + index * (280 / 24)) * Math.PI) / 180;
+      return [0.5 + Math.cos(angle) * 0.62, 0.42 + Math.sin(angle) * 0.4] as const;
+    }),
+  ],
 };
+
+const roundGlyph = (radius: number): Outline =>
+  Array.from({ length: 32 }, (_, index) => {
+    const angle = (index / 32) * Math.PI * 2;
+    return [0.5 + (Math.cos(angle) * radius) / 0.64, 0.5 + Math.sin(angle) * radius] as const;
+  });
+
+/** Symbols for buttons, as filled outlines drawn anticlockwise. */
+const FILLED_GLYPHS: Readonly<Record<string, ReadonlyArray<Outline>>> = {
+  "▶": [
+    [
+      [0.08, 0.06],
+      [0.98, 0.5],
+      [0.08, 0.94],
+    ],
+  ],
+  "◀": [
+    [
+      [0.92, 0.94],
+      [0.02, 0.5],
+      [0.92, 0.06],
+    ],
+  ],
+  "▲": [
+    [
+      [-0.06, 0.14],
+      [1.06, 0.14],
+      [0.5, 0.92],
+    ],
+  ],
+  "▼": [
+    [
+      [0.5, 0.08],
+      [1.06, 0.86],
+      [-0.06, 0.86],
+    ],
+  ],
+  "■": [
+    [
+      [-0.06, 0.14],
+      [1.06, 0.14],
+      [1.06, 0.86],
+      [-0.06, 0.86],
+    ],
+  ],
+  "●": [roundGlyph(0.384)],
+  "•": [roundGlyph(0.2)],
+  "⏸": [
+    [
+      [0, 0.12],
+      [0.36, 0.12],
+      [0.36, 0.88],
+      [0, 0.88],
+    ],
+    [
+      [0.64, 0.12],
+      [1, 0.12],
+      [1, 0.88],
+      [0.64, 0.88],
+    ],
+  ],
+  "⏏": [
+    [
+      [-0.06, 0.1],
+      [1.06, 0.1],
+      [1.06, 0.26],
+      [-0.06, 0.26],
+    ],
+    [
+      [-0.06, 0.4],
+      [1.06, 0.4],
+      [0.5, 0.94],
+    ],
+  ],
+};
+
+/** Other ways to type what is drawn. */
+const SAME_GLYPHS: Readonly<Record<string, string>> = {
+  "–": "-",
+  // oxlint-disable-next-line t3code/no-em-dash-copy -- a letter that scripts may hold, not copy
+  "—": "-",
+  "−": "-",
+  "’": "'",
+  "“": '"',
+  "”": '"',
+  "✔": "✓",
+  "✕": "×",
+  "✗": "×",
+  "►": "▶",
+  "⏵": "▶",
+  "◄": "◀",
+  "⏴": "◀",
+  "⏩": "▶▶",
+  "⏪": "◀◀",
+  "⏹": "■",
+  "⏺": "●",
+};
+const MAX_TEXT_LETTERS = 48;
+
+/** The left and right edges of a letter, so that a dot takes less room in a word than an M. */
+function glyphSpan(letter: string): readonly [number, number] {
+  const xs = [...(VECTOR_GLYPHS[letter] ?? []), ...(FILLED_GLYPHS[letter] ?? [])]
+    .flat()
+    .map(([x]) => x);
+  return xs.length > 0 ? [Math.min(...xs), Math.max(...xs)] : [0, 0.5];
+}
 
 function makeText3DManifold(
   scope: ManifoldScope,
@@ -1850,52 +2315,62 @@ function makeText3DManifold(
   },
 ): Manifold {
   const { CrossSection: CS } = scope.wasm;
-  const clean = text.toUpperCase().slice(0, 24);
+  const plain = text.normalize("NFD").replace(/\p{M}/gu, "").toUpperCase();
+  const typed = [...plain].flatMap((letter) => [...(SAME_GLYPHS[letter] ?? letter)]);
+  const letters = typed.slice(0, MAX_TEXT_LETTERS);
+  if (typed.length > letters.length) {
+    scope.ignored.add(`cad.text3d draws ${MAX_TEXT_LETTERS} letters at most; "${text}" was cut.`);
+  }
   const h = Math.max(2, opts?.heightMm ?? 6);
   const wChar = h * 0.64;
   const depth = Math.max(0.3, opts?.depthMm ?? 1.0);
   // Crisp industrial DIN-style bold stroke weight so 3D lettering reads clearly embossed or inlaid
   const stroke = Math.max(0.42, opts?.strokeMm ?? h * 0.185);
   const gap = opts?.letterSpacing ?? h * 0.25;
-  const stepX = wChar + gap;
-  const totalW = Math.max(wChar, clean.length * stepX - gap);
-  const startX = -totalW / 2;
-  const startY = -h / 2;
+  const placed = letters
+    .join("")
+    .split("\n")
+    .flatMap((line, row, lines) => {
+      const y = ((lines.length - 1) / 2 - row) * h * 1.6 - h / 2;
+      const glyphs = [...line].map((letter) => {
+        const [left, right] = glyphSpan(letter);
+        return { letter, left: left * wChar, advance: (right - left) * wChar + gap };
+      });
+      let edge = (gap - glyphs.reduce((sum, { advance }) => sum + advance, 0)) / 2;
+      return glyphs.map(({ letter, left, advance }) => {
+        const x = edge - left;
+        edge += advance;
+        return { letter, x, y };
+      });
+    });
   const r = stroke / 2;
 
-  const pieces: CrossSection[] = [];
-  for (let ci = 0; ci < clean.length; ci += 1) {
-    const ch = clean[ci]!;
-    const strokes = VECTOR_GLYPHS[ch];
-    if (!strokes) continue;
-    const ox = startX + ci * stepX;
-    for (const poly of strokes) {
-      for (let i = 0; i < poly.length - 1; i += 1) {
-        const a = poly[i]!;
-        const b = poly[i + 1]!;
-        const x0 = ox + a[0] * wChar;
-        const y0 = startY + a[1] * h;
-        const x1 = ox + b[0] * wChar;
-        const y1 = startY + b[1] * h;
-        const dx = x1 - x0;
-        const dy = y1 - y0;
-        const len = Math.hypot(dx, dy);
-        if (len < 0.01) {
-          pieces.push(scope.trackCS(CS.circle(r, 14).translate([x0, y0])));
-          continue;
-        }
-        const nx = (-dy / len) * r;
-        const ny = (dx / len) * r;
-        const cap0 = scope.trackCS(CS.circle(r, 14).translate([x0, y0]));
-        const cap1 = scope.trackCS(CS.circle(r, 14).translate([x1, y1]));
-        const quad: SimplePolygon = [
+  const dot = scope.trackCS(CS.circle(r, 14)).toPolygons()[0]!;
+  const pieces: SimplePolygon[] = [];
+  for (const { letter, x: ox, y: oy } of placed) {
+    const filled = FILLED_GLYPHS[letter];
+    for (const outline of filled ?? []) {
+      pieces.push(outline.map(([x, y]) => [ox + x * wChar, oy + y * h]));
+    }
+    const strokes = VECTOR_GLYPHS[letter];
+    if (!filled && !strokes && letter !== " ") {
+      scope.ignored.add(`cad.text3d cannot draw "${letter}", so it was left out of "${text}".`);
+    }
+    for (const stroke of strokes ?? []) {
+      const points = stroke.map(([x, y]) => [ox + x * wChar, oy + y * h] as const);
+      for (const [index, [x0, y0]] of points.entries()) {
+        pieces.push(dot.map(([x, y]) => [x0 + x, y0 + y]));
+        const [x1, y1] = points[index + 1] ?? [x0, y0];
+        const length = Math.hypot(x1 - x0, y1 - y0);
+        if (length < 0.01) continue;
+        const nx = (-(y1 - y0) / length) * r;
+        const ny = ((x1 - x0) / length) * r;
+        pieces.push([
           [x0 - nx, y0 - ny],
           [x1 - nx, y1 - ny],
           [x1 + nx, y1 + ny],
           [x0 + nx, y0 + ny],
-        ];
-        const bar = scope.trackCS(new CS([quad]));
-        pieces.push(cap0, cap1, bar);
+        ]);
       }
     }
   }
@@ -1903,7 +2378,7 @@ function makeText3DManifold(
   if (pieces.length === 0) {
     return scope.trackM(scope.wasm.Manifold.cube([h * 0.5, h, depth], true));
   }
-  const merged = pieces.length === 1 ? pieces[0]! : scope.trackCS(CS.union(pieces));
+  const merged = scope.trackCS(new CS(pieces));
   return scope.trackM(merged.extrude(depth, 0, 0, 1, true));
 }
 
@@ -2077,6 +2552,20 @@ class CadSketch {
     return this.pts;
   }
 
+  /** The area inside the outline, less its holes. */
+  section(outline: ReadonlyArray<readonly [number, number]> = this.pts): CrossSection {
+    let cs = outlineCS(this.scope, outline);
+    if (Math.abs(this.offsetDelta) > 0.01) {
+      cs = this.scope.trackCS(cs.offset(this.offsetDelta, "Round", 2, 12));
+    }
+    for (const hole of this.holes) {
+      if (hole.length < 3) continue;
+      const hcs = outlineCS(this.scope, hole);
+      if (!hcs.isEmpty()) cs = this.scope.trackCS(cs.subtract(hcs));
+    }
+    return cs;
+  }
+
   extrude(
     depth: number,
     opts?: {
@@ -2087,6 +2576,8 @@ class CadSketch {
       readonly divisions?: number;
     },
   ): CadSolid {
+    const options = ["centerXy", "bevel", "twist", "scaleTop", "divisions"];
+    noteUnknownOptions(this.scope, "sketch.extrude", opts, options);
     const pts =
       this.pts.length >= 3
         ? this.pts
@@ -2096,59 +2587,15 @@ class CadSketch {
             [10, 10],
             [0, 10],
           ] as const);
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const [x, y] of pts) {
-      minX = Math.min(minX, x);
-      maxX = Math.max(maxX, x);
-      minY = Math.min(minY, y);
-      maxY = Math.max(maxY, y);
-    }
-    const cx = opts?.centerXy === false ? 0 : (minX + maxX) / 2;
-    const cy = opts?.centerXy === false ? 0 : (minY + maxY) / 2;
-    let cs = outlineCS(
-      this.scope,
-      pts.map(([x, y]) => [x - cx, y - cy]),
-    );
-    if (Math.abs(this.offsetDelta) > 0.01) {
-      cs = this.scope.trackCS(cs.offset(this.offsetDelta, "Round", 2, 12));
-    }
-    for (const hPts of this.holes) {
-      if (hPts.length < 3) continue;
-      const hcs = outlineCS(
-        this.scope,
-        hPts.map(([x, y]) => [x - cx, y - cy]),
-      );
-      if (!hcs.isEmpty()) cs = this.scope.trackCS(cs.subtract(hcs));
-    }
+    const xs = pts.map(([x]) => x);
+    const ys = pts.map(([, y]) => y);
+    const cx = opts?.centerXy === false ? 0 : (Math.min(...xs) + Math.max(...xs)) / 2;
+    const cy = opts?.centerXy === false ? 0 : (Math.min(...ys) + Math.max(...ys)) / 2;
+    const cs = this.scope.trackCS(this.section(pts).translate([-cx, -cy]));
     const d = Math.max(0.2, depth);
     const bevel = Math.min(Math.max(0, opts?.bevel ?? 0), d * 0.4);
     if (bevel > 0.08 && !opts?.twist && !opts?.scaleTop) {
-      const inset = this.scope.trackCS(cs.offset(-bevel, "Round", 2, 10));
-      if (!inset.isEmpty()) {
-        const coreH = Math.max(0.1, d - bevel * 2);
-        const mid = this.scope.trackM(cs.extrude(coreH, 0, 0, 1, true));
-        const topCap = this.scope.trackM(
-          inset.extrude(0.1, 0, 0, 1, true).translate([0, 0, d / 2 - 0.05]),
-        );
-        const botCap = this.scope.trackM(
-          inset.extrude(0.1, 0, 0, 1, true).translate([0, 0, -d / 2 + 0.05]),
-        );
-        const topRim = this.scope.trackM(
-          cs.extrude(0.1, 0, 0, 1, true).translate([0, 0, coreH / 2 - 0.05]),
-        );
-        const botRim = this.scope.trackM(
-          cs.extrude(0.1, 0, 0, 1, true).translate([0, 0, -coreH / 2 + 0.05]),
-        );
-        const upper = this.scope.trackM(this.scope.wasm.Manifold.hull([topRim, topCap]));
-        const lower = this.scope.trackM(this.scope.wasm.Manifold.hull([botRim, botCap]));
-        return new CadSolid(
-          this.scope,
-          this.scope.trackM(this.scope.wasm.Manifold.union([mid, upper, lower])),
-        );
-      }
+      return new CadSolid(this.scope, makeSoftExtrusion(this.scope, cs, d, bevel));
     }
     const scaleTop = opts?.scaleTop;
     const mScale: Vec2 | number = Array.isArray(scaleTop)
@@ -2287,6 +2734,41 @@ function createHardwareLibrary(scope: ManifoldScope) {
   };
 }
 
+const OPTION_NAMES = {
+  param: ["min", "max", "step", "label", "unit"],
+  block: ["corner", "bevel", "axis"],
+  rod: ["endRadius", "bore", "bevel", "segments"],
+  extrude: ["holes", "bevel", "axis", "twist", "scaleTop"],
+  lathe: ["degrees", "segments"],
+  cylinder: ["rTop", "bevel", "segments"],
+  tube: ["bevel", "segments"],
+  polygon: ["holes", "centerXy", "twist", "scaleTop", "divisions"],
+  revolve: ["degrees", "segments"],
+  loft: ["smooth", "steps"],
+  splineSweep: ["mode", "cornerRadius", "stepsPerSpan", "segments"],
+  gear: ["teeth", "module", "thickness", "boreRadius"],
+  thread: ["radius", "pitch", "height", "depth", "segments"],
+  bolt: ["radius", "length", "headRadius", "headHeight", "pitch", "socketDepth"],
+  snapClip: ["width", "length", "thickness", "hookDepth"],
+  text3d: ["heightMm", "depthMm", "strokeMm", "letterSpacing"],
+} as const;
+
+/** Reports options that a function does not have, and that it would silently leave out. */
+function noteUnknownOptions(
+  scope: ManifoldScope,
+  name: string,
+  options: unknown,
+  known: ReadonlyArray<string>,
+): void {
+  if (!options || Object.getPrototypeOf(options) !== Object.prototype) return;
+  for (const key of Object.keys(options)) {
+    if (known.includes(key)) continue;
+    scope.ignored.add(
+      `${name} has no option "${key}", so it was ignored. It has: ${known.join(", ")}.`,
+    );
+  }
+}
+
 function createCadApi(
   scope: ManifoldScope,
   paramCollector: Map<string, CadParamDefinition>,
@@ -2296,8 +2778,11 @@ function createCadApi(
   const { Manifold: M } = scope.wasm;
   const wrap = (m: Manifold) => new CadSolid(scope, m);
   const lib = createHardwareLibrary(scope);
+  type Outline = CadSketch | ReadonlyArray<readonly [number, number]>;
+  const sectionOf = (outline: Outline) =>
+    outline instanceof CadSketch ? outline.section() : outlineCS(scope, outline);
 
-  return {
+  const api = {
     lib,
     brep: brepApi,
     sketch: (startX = 0, startY = 0) => new CadSketch(scope, startX, startY),
@@ -2332,6 +2817,58 @@ function createCadApi(
         });
       }
       return clamped;
+    },
+
+    block: (x: Range, y: Range, z: Range, opts?: Parameters<typeof makeBlock>[4]) =>
+      wrap(makeBlock(scope, x, y, z, opts)),
+
+    rod: (radius: number, from: Vec3, to: Vec3, opts?: Parameters<typeof makeRod>[4]) =>
+      wrap(makeRod(scope, radius, from, to, opts)),
+
+    extrude: (
+      outline: Outline,
+      range: Range,
+      opts: {
+        readonly holes?: ReadonlyArray<ReadonlyArray<readonly [number, number]>>;
+        readonly bevel?: number;
+        readonly axis?: Axis;
+        readonly twist?: number;
+        readonly scaleTop?: number;
+      } = {},
+    ) => {
+      expectNumbers(
+        range,
+        2,
+        "cad.extrude needs an outline and where it starts and ends: [z0, z1].",
+      );
+      let section = sectionOf(outline);
+      for (const hole of opts.holes ?? []) {
+        section = scope.trackCS(section.subtract(outlineCS(scope, hole)));
+      }
+      const depth = lengthOf(range);
+      const isPlain = !opts.twist && opts.scaleTop === undefined;
+      const solid = isPlain
+        ? makeSoftExtrusion(scope, section, depth, opts.bevel ?? 0)
+        : scope.trackM(
+            section.extrude(
+              depth,
+              Math.ceil(Math.abs(opts.twist ?? 0) / 6),
+              opts.twist ?? 0,
+              opts.scaleTop ?? 1,
+              true,
+            ),
+          );
+      const placed = scope.trackM(solid.translate([0, 0, middleOf(range)]));
+      return wrap(layAlong(scope, placed, opts.axis ?? "z"));
+    },
+
+    lathe: (
+      outline: Outline,
+      opts: { readonly degrees?: number; readonly segments?: number } = {},
+    ) => {
+      const segments = Math.min(MAX_ROUND_SEGMENTS, Math.max(3, opts.segments ?? 72));
+      const solid = scope.trackM(sectionOf(outline).revolve(segments, opts.degrees ?? 360));
+      return wrap(scope.trackM(solid.rotate([-90, 0, 0])));
     },
 
     box: (size: readonly [number, number, number]) =>
@@ -2628,7 +3165,7 @@ function createCadApi(
       step: readonly [number, number, number],
       centered = true,
     ) => {
-      const n = Math.max(1, Math.min(64, Math.round(count)));
+      const n = Math.max(1, Math.min(MAX_COPIES, Math.round(count)));
       const start = centered ? -(n - 1) / 2 : 0;
       const copies: Manifold[] = [];
       for (let i = 0; i < n; i += 1) {
@@ -2639,7 +3176,7 @@ function createCadApi(
     },
 
     polarArray: (solid: CadSolid, count: number, radius: number, axis: "x" | "y" | "z" = "y") => {
-      const n = Math.max(1, Math.min(64, Math.round(count)));
+      const n = Math.max(1, Math.min(MAX_COPIES, Math.round(count)));
       const copies: Manifold[] = [];
       for (let i = 0; i < n; i += 1) {
         const deg = (360 * i) / n;
@@ -2657,6 +3194,18 @@ function createCadApi(
       return wrap(copies.length === 1 ? copies[0]! : scope.trackM(M.union(copies)));
     },
   };
+
+  const checked = Object.entries(OPTION_NAMES).map(([name, known]) => {
+    const run = api[name as keyof typeof OPTION_NAMES] as (...args: unknown[]) => unknown;
+    return [
+      name,
+      (...args: unknown[]) => {
+        noteUnknownOptions(scope, `cad.${name}`, args.at(-1), known);
+        return run(...args);
+      },
+    ] as const;
+  });
+  return { ...api, ...Object.fromEntries(checked) };
 }
 
 interface RawCadScriptPart {
@@ -2682,27 +3231,6 @@ interface RawCadScriptPart {
   readonly stress?: unknown;
 }
 
-const VALID_MATERIALS = new Set<Build3DMaterialKind>([
-  "pla",
-  "matte",
-  "glossy",
-  "metal",
-  "brass",
-  "glass",
-  "rubber",
-  "wood",
-]);
-
-const VALID_PART_FABS = new Set<Build3DPartFabrication>([
-  "3d-print",
-  "laser-cut",
-  "cnc",
-  "hardware",
-  "decal",
-]);
-
-const VALID_LABEL_FACES = new Set<Build3DLabelFace>(["front", "top", "back", "left", "right"]);
-
 function toVec3(
   val: unknown,
   fallback: readonly [number, number, number],
@@ -2720,6 +3248,16 @@ function relativeTo(
   origin: readonly [number, number, number],
 ): readonly [number, number, number] {
   return [point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]];
+}
+
+/** A motion of a part from cad.part, where a slider stays put and a wheel may name its axle. */
+function readPlacedMotion(raw: unknown): { readonly motion: unknown; readonly axle?: Vec3 } {
+  const motion = (raw ?? {}) as { readonly type?: unknown; readonly pivot?: unknown };
+  const pivot = motion.type === "spin" && Array.isArray(motion.pivot) ? motion.pivot : undefined;
+  return {
+    motion: raw && { springBack: motion.type !== "slide", ...motion },
+    ...(pivot && { axle: toVec3(pivot, [0, 0, 0]) }),
+  };
 }
 
 /** Rewrites the points a motion gives in its part's own coordinates for a new part origin. */
@@ -2776,25 +3314,16 @@ export async function executeCadScriptWithManifold(
       .trim()
       .replace(/^```(?:t3-cad|cad|js|javascript)?\s*\n/i, "")
       .replace(/\n?```$/, "");
-    const { output, shapeIdOf } = await runCadScript(cleaned, {
+    const { output, isPlaced, shapeIdOf } = await runCadScript(cleaned, {
       api: createCadApi(scope, paramCollector, options?.paramOverrides, options?.brep?.api),
       handleClasses: [CadSolid, CadSketch, ...(options?.brep?.handleClasses ?? [])],
       loadEngine: options?.loadSandbox,
     });
-    if (!output || typeof output !== "object") {
-      return {
-        ok: false,
-        error: "t3-cad script must return `{ title, parts: [{ id, name, solid, ... }] }`.",
-        spec: null,
-        parts: [],
-      };
-    }
-
-    const obj = output as Record<string, unknown>;
+    const obj = (output ?? {}) as Record<string, unknown>;
     if (!Array.isArray(obj.parts) || obj.parts.length === 0) {
       return {
         ok: false,
-        error: "t3-cad script returned an empty or missing `parts` array.",
+        error: "The script has no parts. Add each one with cad.part({ id, name, solid, ... }).",
         spec: null,
         parts: [],
       };
@@ -2849,14 +3378,21 @@ export async function executeCadScriptWithManifold(
         Math.max(0.2, mesh.localBounds.max[2] - mesh.localBounds.min[2]),
       ];
       const hasExplicitPos = raw.pos !== undefined || raw.position !== undefined;
+      const { motion: rawMotion, axle } = isPlaced
+        ? readPlacedMotion(raw.motion)
+        : { motion: raw.motion };
       let pos: readonly [number, number, number];
       if (hasExplicitPos) {
         pos = toVec3(raw.pos ?? raw.position, [0, 0, 0]);
       } else {
-        // Explode, Gizmo and Plate Packing need the mesh around its own centre.
-        const cx = (mesh.localBounds.min[0] + mesh.localBounds.max[0]) / 2;
-        const cy = (mesh.localBounds.min[1] + mesh.localBounds.max[1]) / 2;
-        const cz = (mesh.localBounds.min[2] + mesh.localBounds.max[2]) / 2;
+        // Explode, Gizmo and Plate Packing need the mesh around its own centre, and a wheel turns
+        // about its origin.
+        const { min, max } = mesh.localBounds;
+        const [cx, cy, cz] = axle ?? [
+          (min[0] + max[0]) / 2,
+          (min[1] + max[1]) / 2,
+          (min[2] + max[2]) / 2,
+        ];
         if (Math.abs(cx) > 1e-4 || Math.abs(cy) > 1e-4 || Math.abs(cz) > 1e-4) {
           const shifted = new Float32Array(mesh.positions.length);
           for (let k = 0; k < mesh.positions.length; k += 3) {
@@ -2868,16 +3404,8 @@ export async function executeCadScriptWithManifold(
             ...mesh,
             positions: shifted,
             localBounds: {
-              min: [
-                mesh.localBounds.min[0] - cx,
-                mesh.localBounds.min[1] - cy,
-                mesh.localBounds.min[2] - cz,
-              ],
-              max: [
-                mesh.localBounds.max[0] - cx,
-                mesh.localBounds.max[1] - cy,
-                mesh.localBounds.max[2] - cz,
-              ],
+              min: [min[0] - cx, min[1] - cy, min[2] - cz],
+              max: [max[0] - cx, max[1] - cy, max[2] - cz],
             },
           };
         }
@@ -2888,7 +3416,10 @@ export async function executeCadScriptWithManifold(
       const rot = rotRaw !== undefined ? toVec3(rotRaw, [0, 0, 0]) : undefined;
       const parentId =
         typeof raw.parentId === "string" && raw.parentId.trim() ? raw.parentId.trim() : undefined;
-      const motion = parseBuild3DMotion(raw.motion);
+      const motion = parseBuild3DMotion(
+        rawMotion,
+        !isPlaced && hasExplicitPos && parentId !== undefined ? [0, 0, 0] : pos,
+      );
       const color =
         typeof raw.color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(raw.color.trim())
           ? raw.color.trim()
@@ -2901,7 +3432,7 @@ export async function executeCadScriptWithManifold(
         parentId,
         fabrication:
           typeof raw.fabrication === "string" &&
-          VALID_PART_FABS.has(raw.fabrication as Build3DPartFabrication)
+          VALID_PART_FABRICATIONS.has(raw.fabrication as Build3DPartFabrication)
             ? (raw.fabrication as Build3DPartFabrication)
             : undefined,
         shape: "box",
@@ -2933,19 +3464,23 @@ export async function executeCadScriptWithManifold(
             ? (raw.labelFace as Build3DLabelFace)
             : undefined,
         display: parseBuild3DDisplay(raw.display),
-        motion: hasExplicitPos ? motion : moveMotionOrigin(motion, pos, parentId !== undefined),
+        motion:
+          isPlaced || hasExplicitPos
+            ? motion
+            : moveMotionOrigin(motion, pos, parentId !== undefined),
         stress: parseBuild3DStress(raw.stress),
       };
       compiledParts.push({ part, mesh });
     }
 
-    // Attached parts are placed from their parent's origin, which is now at its centre.
-    const placedParts = compiledParts.map(({ part, mesh }) => {
-      const origin = part.parentId === undefined ? undefined : drawnCentres.get(part.parentId);
-      return origin
-        ? { part: { ...part, position: relativeTo(part.position, origin) }, mesh }
-        : { part, mesh };
-    });
+    const attached = isPlaced
+      ? attachPlacedParts(compiledParts.map(({ part }) => part))
+      : compiledParts.map(({ part }) => {
+          // Attached parts are placed from their parent's origin, which is now at its centre.
+          const origin = part.parentId === undefined ? undefined : drawnCentres.get(part.parentId);
+          return origin ? { ...part, position: relativeTo(part.position, origin) } : part;
+        });
+    const placedParts = compiledParts.map(({ mesh }, index) => ({ part: attached[index]!, mesh }));
 
     const buildRaw = parseBuild3DGuide(obj.build);
     const fabRaw = obj.fabrication;
@@ -2975,6 +3510,7 @@ export async function executeCadScriptWithManifold(
       parts: placedParts,
       paramDefs: paramCollector.size > 0 ? Array.from(paramCollector.values()) : undefined,
       usedBrep: usedBrep || undefined,
+      ignored: [...scope.ignored, ...findIgnoredBuild3DFields(output)],
     };
   } catch (error) {
     return {
@@ -3174,326 +3710,4 @@ export async function validateCompiledBuild3D(
     estimatedPlaGrams,
     totalTriangles,
   };
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
-function encodeTypedArrayBase64(bytes: Uint8Array): string {
-  if (typeof Buffer !== "undefined") {
-    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
-  }
-  let bin = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
-}
-
-/**
- * Renders the EXACT compiled Manifold triangle meshes into a self-contained 2×2 multi-angle
- * studio contact sheet (Isometric 3/4, Front, Right Side, Top) with 3-point directional lighting,
- * glossy specular highlights, millimeter ground grid, and exact collision wireframes.
- */
-export function renderCompiledBuild3DPreviewHtml(
-  compiled: CompiledBuild3DResult,
-  validation: CompiledBuild3DValidation,
-  appearance: "light" | "dark" = "light",
-  extraMeta?: string,
-): string {
-  const spec = compiled.spec!;
-  const localBoundsByPartId = new Map<string, Aabb3>(
-    compiled.parts.map((entry) => [entry.part.id, entry.mesh.localBounds]),
-  );
-  const worldMap = resolveSpecWorldTransforms(spec, localBoundsByPartId);
-
-  // Transform all Manifold vertices into world space and pack compactly as base64 Float32 + Uint32
-  const serializedParts = compiled.parts.map((entry) => {
-    const resolved = worldMap.get(entry.part.id)!;
-    const m = resolved.matrix;
-    const src = entry.mesh.positions;
-    const worldPos = new Float32Array(src.length);
-    for (let i = 0; i < src.length; i += 3) {
-      const x = src[i]!;
-      const y = src[i + 1]!;
-      const z = src[i + 2]!;
-      worldPos[i] = m[0]! * x + m[4]! * y + m[8]! * z + m[12]!;
-      worldPos[i + 1] = m[1]! * x + m[5]! * y + m[9]! * z + m[13]!;
-      worldPos[i + 2] = m[2]! * x + m[6]! * y + m[10]! * z + m[14]!;
-    }
-    return {
-      id: entry.part.id,
-      color: entry.part.color,
-      material: entry.part.material ?? "pla",
-      opacity:
-        entry.part.material === "glass"
-          ? Math.min(entry.part.opacity ?? 0.34, 0.34)
-          : (entry.part.opacity ?? 1),
-      posB64: encodeTypedArrayBase64(
-        new Uint8Array(worldPos.buffer, worldPos.byteOffset, worldPos.byteLength),
-      ),
-      idxB64: encodeTypedArrayBase64(
-        new Uint8Array(
-          entry.mesh.indices.buffer,
-          entry.mesh.indices.byteOffset,
-          entry.mesh.indices.byteLength,
-        ),
-      ),
-    };
-  });
-
-  const payloadJson = JSON.stringify({
-    appearance,
-    parts: serializedParts,
-    overlaps: validation.overlaps,
-  }).replaceAll("</script", "<\\/script");
-
-  const bg = appearance === "dark" ? "#0f1115" : "#f4f6f8";
-  const card = appearance === "dark" ? "#171b22" : "#ffffff";
-  const fg = appearance === "dark" ? "#eef2f6" : "#111827";
-  const muted = appearance === "dark" ? "#94a3b8" : "#4b5563";
-  const border = appearance === "dark" ? "#262c36" : "#d8dee6";
-  const report = validation.report;
-  const errors = report.diagnostics.filter((d) => d.severity === "error").length;
-  const warnings = report.diagnostics.filter((d) => d.severity === "warning").length;
-  const summaryText = report.summary
-    ? `${report.summary.partCount} parts (${report.summary.printableCount} printed · ~${validation.estimatedPlaGrams}g PLA) · ${report.summary.widthMm}×${report.summary.depthMm}×${report.summary.heightMm} mm · ${validation.totalTriangles.toLocaleString()} tris${extraMeta ? ` · ${extraMeta}` : ""}`
-    : "";
-
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: ${bg}; color: ${fg}; font-family: Inter, system-ui, sans-serif; width: 880px; padding: 14px; }
-  .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 12px; }
-  .title { font-size: 15px; font-weight: 700; }
-  .meta { font-size: 12px; color: ${muted}; }
-  .badges { display: flex; gap: 6px; font-size: 11px; font-weight: 600; }
-  .badge { padding: 3px 8px; border-radius: 999px; border: 1px solid ${border}; background: ${card}; }
-  .badge.ok { color: #16a34a; }
-  .badge.warn { color: #d97706; }
-  .badge.err { color: #dc2626; }
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .cell { background: ${card}; border: 1px solid ${border}; border-radius: 10px; overflow: hidden; }
-  .cell-label { font-size: 11px; font-weight: 600; color: ${muted}; padding: 6px 10px; border-bottom: 1px solid ${border}; display: flex; justify-content: space-between; }
-  canvas { display: block; width: 420px; height: 280px; }
-</style>
-</head>
-<body>
-  <div class="header">
-    <div>
-      <div class="title">${escapeHtml(spec.title)}</div>
-      <div class="meta">${escapeHtml(summaryText)}</div>
-    </div>
-    <div class="badges">
-      <span class="badge ${errors > 0 ? "err" : warnings > 0 ? "warn" : "ok"}">${errors > 0 ? `${errors} errors` : warnings > 0 ? `${warnings} warnings` : "Watertight CAD"}</span>
-    </div>
-  </div>
-  <div class="grid">
-    <div class="cell"><div class="cell-label"><span>Isometric (3/4 Front-Right)</span><span>+Y up · +Z front</span></div><canvas id="v0" width="420" height="280"></canvas></div>
-    <div class="cell"><div class="cell-label"><span>Front (+Z)</span><span>X horizontal · Y vertical</span></div><canvas id="v1" width="420" height="280"></canvas></div>
-    <div class="cell"><div class="cell-label"><span>Section A-A Cutaway (X ≤ 0)</span><span>Internal walls &amp; cavities</span></div><canvas id="v2" width="420" height="280"></canvas></div>
-    <div class="cell"><div class="cell-label"><span>Top (+Y)</span><span>X horizontal · Z depth</span></div><canvas id="v3" width="420" height="280"></canvas></div>
-  </div>
-<script>
-const DATA = ${payloadJson};
-const DEG = Math.PI / 180;
-
-function decodeB64(b64) {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes.buffer;
-}
-function hexToRgb(hex) {
-  let c = (hex || "#8899aa").replace("#", "");
-  if (c.length === 3) c = c[0]+c[0]+c[1]+c[1]+c[2]+c[2];
-  const n = parseInt(c.slice(0, 6), 16) || 0x8899aa;
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
-const decodedParts = [];
-let minX=1e9, minY=1e9, minZ=1e9, maxX=-1e9, maxY=-1e9, maxZ=-1e9;
-for (const p of DATA.parts) {
-  const pos = new Float32Array(decodeB64(p.posB64));
-  const idx = new Uint32Array(decodeB64(p.idxB64));
-  for (let i = 0; i < pos.length; i += 3) {
-    const x = pos[i], y = pos[i+1], z = pos[i+2];
-    if (x<minX) minX=x; if (y<minY) minY=y; if (z<minZ) minZ=z;
-    if (x>maxX) maxX=x; if (y>maxY) maxY=y; if (z>maxZ) maxZ=z;
-  }
-  const specBoost = p.material === "metal" || p.material === "brass" ? 0.55 : p.material === "glossy" || p.material === "glass" ? 0.42 : 0.14;
-  decodedParts.push({ pos, idx, rgb: hexToRgb(p.color), opacity: p.opacity, specBoost });
-}
-
-const cx = isFinite(minX) ? (minX+maxX)/2 : 0;
-const cy = isFinite(minY) ? (minY+maxY)/2 : 0;
-const cz = isFinite(minZ) ? (minZ+maxZ)/2 : 0;
-const span = Math.max(20, maxX-minX, maxY-minY, maxZ-minZ);
-
-const VIEWS = [
-  { id: "v0", yaw: 32*DEG, pitch: 22*DEG, sectionX: false },
-  { id: "v1", yaw: 0, pitch: 0, sectionX: false },
-  { id: "v2", yaw: -74*DEG, pitch: 12*DEG, sectionX: true },
-  { id: "v3", yaw: 0, pitch: 89.5*DEG, sectionX: false },
-];
-
-function projectPt(x, y, z, cyaw, syaw, cp, sp, scale, hw, hh) {
-  const x0 = x - cx, y0 = y - cy, z0 = z - cz;
-  const x1 = x0 * cyaw - z0 * syaw;
-  const z1 = x0 * syaw + z0 * cyaw;
-  const y2 = y0 * cp - z1 * sp;
-  const z2 = y0 * sp + z1 * cp;
-  return [hw + x1 * scale, hh - y2 * scale, z2];
-}
-
-for (const view of VIEWS) {
-  const canvas = document.getElementById(view.id);
-  const ctx = canvas.getContext("2d");
-  const W = canvas.width, H = canvas.height, hw = W/2, hh = H/2;
-  const grad = ctx.createLinearGradient(0, 0, 0, H);
-  if (DATA.appearance === "dark") {
-    grad.addColorStop(0, "#171c25");
-    grad.addColorStop(1, "#0f1319");
-  } else {
-    grad.addColorStop(0, "#fafbfc");
-    grad.addColorStop(1, "#eef2f6");
-  }
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, W, H);
-  const scale = (Math.min(W, H) * 0.74) / span;
-  const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
-  const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
-
-  // Millimeter floor grid at y = 0
-  ctx.strokeStyle = DATA.appearance === "dark" ? "rgba(255,255,255,0.06)" : "rgba(15,23,42,0.07)";
-  ctx.lineWidth = 1;
-  const step = Math.max(10, Math.pow(10, Math.floor(Math.log10(span / 4))));
-  const half = Math.ceil(span / step) * step;
-  for (let g = -half; g <= half; g += step) {
-    const p1 = projectPt(cx + g, 0, cz - half, cyaw, syaw, cp, sp, scale, hw, hh);
-    const p2 = projectPt(cx + g, 0, cz + half, cyaw, syaw, cp, sp, scale, hw, hh);
-    ctx.beginPath(); ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke();
-    const p3 = projectPt(cx - half, 0, cz + g, cyaw, syaw, cp, sp, scale, hw, hh);
-    const p4 = projectPt(cx + half, 0, cz + g, cyaw, syaw, cp, sp, scale, hw, hh);
-    ctx.beginPath(); ctx.moveTo(p3[0], p3[1]); ctx.lineTo(p4[0], p4[1]); ctx.stroke();
-  }
-
-  const image = ctx.getImageData(0, 0, W, H);
-  const imgData = image.data;
-  const zbuf = new Float32Array(W * H).fill(-1e9);
-
-  // View-space key, rim, fill light directions
-  const renderPart = (p, isAlpha) => {
-    const pos = p.pos, idx = p.idx, rgb = p.rgb, alpha = p.opacity, specBoost = p.specBoost;
-    const nVerts = pos.length / 3;
-    const proj = new Float32Array(nVerts * 3);
-    for (let i = 0; i < nVerts; i++) {
-      const x0 = pos[i*3] - cx, y0 = pos[i*3+1] - cy, z0 = pos[i*3+2] - cz;
-      const x1 = x0 * cyaw - z0 * syaw;
-      const z1 = x0 * syaw + z0 * cyaw;
-      const y2 = y0 * cp - z1 * sp;
-      const z2 = y0 * sp + z1 * cp;
-      proj[i*3] = hw + x1 * scale;
-      proj[i*3+1] = hh - y2 * scale;
-      proj[i*3+2] = z2;
-    }
-
-    for (let t = 0; t < idx.length; t += 3) {
-      const ia = idx[t]*3, ib = idx[t+1]*3, ic = idx[t+2]*3;
-      if (view.sectionX && (pos[ia] + pos[ib] + pos[ic]) / 3 > cx + 0.1) continue;
-      const ax = proj[ia], ay = proj[ia+1], az = proj[ia+2];
-      const bx = proj[ib], by = proj[ib+1], bz = proj[ib+2];
-      const cxp = proj[ic], cyp = proj[ic+1], czp = proj[ic+2];
-      const area = (bx - ax)*(cyp - ay) - (cxp - ax)*(by - ay);
-      if (Math.abs(area) < 0.01) continue;
-      const isBackface = area > 0;
-      if (!isAlpha && !view.sectionX && isBackface) continue;
-
-      const ux = pos[ib]-pos[ia], uy = pos[ib+1]-pos[ia+1], uz = pos[ib+2]-pos[ia+2];
-      const vx = pos[ic]-pos[ia], vy = pos[ic+1]-pos[ia+1], vz = pos[ic+2]-pos[ia+2];
-      let nx = uy*vz - uz*vy, ny = uz*vx - ux*vz, nz = ux*vy - uy*vx;
-      const nl = Math.hypot(nx, ny, nz) || 1;
-      nx /= nl; ny /= nl; nz /= nl;
-
-      const nx1 = nx * cyaw - nz * syaw;
-      const nz1 = nx * syaw + nz * cyaw;
-      const ny2 = ny * cp - nz1 * sp;
-      const nz2 = ny * sp + nz1 * cp;
-
-      const key = Math.max(0, (isBackface ? -1 : 1) * (nx1*0.42 + ny2*0.64 + nz2*0.64));
-      const fill = Math.max(0, -nx1*0.55 + ny2*0.25 + nz2*0.35);
-      const rim = Math.pow(Math.max(0, 1 - Math.abs(nz2)), 2.2) * 0.22;
-      const spec = isBackface ? 0 : Math.pow(Math.max(0, nx1*0.24 + ny2*0.45 + nz2*0.86), 24) * specBoost;
-      const shade = 0.26 + key * 0.64 + fill * 0.16 + rim;
-      // Distinct warm orange-terracotta tint on sliced internal walls in Section A-A Cutaway
-      const baseR = isBackface ? Math.round(rgb[0] * 0.55 + 95) : rgb[0];
-      const baseG = isBackface ? Math.round(rgb[1] * 0.45 + 48) : rgb[1];
-      const baseB = isBackface ? Math.round(rgb[2] * 0.35 + 22) : rgb[2];
-      const r = Math.min(255, Math.round(baseR * shade + spec * 255));
-      const g = Math.min(255, Math.round(baseG * shade + spec * 248));
-      const b = Math.min(255, Math.round(baseB * shade + spec * 238));
-
-      const minPx = Math.max(0, Math.floor(Math.min(ax, bx, cxp)));
-      const maxPx = Math.min(W - 1, Math.ceil(Math.max(ax, bx, cxp)));
-      const minPy = Math.max(0, Math.floor(Math.min(ay, by, cyp)));
-      const maxPy = Math.min(H - 1, Math.ceil(Math.max(ay, by, cyp)));
-      const invArea = 1 / area;
-
-      for (let py = minPy; py <= maxPy; py++) {
-        const sy = py + 0.5;
-        for (let px = minPx; px <= maxPx; px++) {
-          const sx = px + 0.5;
-          const w0 = ((bx - sx)*(cyp - sy) - (cxp - sx)*(by - sy)) * invArea;
-          const w1 = ((cxp - sx)*(ay - sy) - (ax - sx)*(cyp - sy)) * invArea;
-          const w2 = 1 - w0 - w1;
-          if (w0 < -0.0005 || w1 < -0.0005 || w2 < -0.0005) continue;
-          const z = w0*az + w1*bz + w2*czp;
-          const zIdx = py * W + px;
-          if (z <= zbuf[zIdx]) continue;
-          const pIdx = zIdx * 4;
-          if (!isAlpha) {
-            zbuf[zIdx] = z;
-            imgData[pIdx] = r; imgData[pIdx+1] = g; imgData[pIdx+2] = b; imgData[pIdx+3] = 255;
-          } else {
-            const inv = 1 - alpha;
-            imgData[pIdx] = Math.round(r * alpha + imgData[pIdx] * inv);
-            imgData[pIdx+1] = Math.round(g * alpha + imgData[pIdx+1] * inv);
-            imgData[pIdx+2] = Math.round(b * alpha + imgData[pIdx+2] * inv);
-            imgData[pIdx+3] = 255;
-          }
-        }
-      }
-    }
-  };
-
-  for (const p of decodedParts) if (p.opacity >= 0.96) renderPart(p, false);
-  for (const p of decodedParts) if (p.opacity < 0.96) renderPart(p, true);
-  ctx.putImageData(image, 0, 0);
-
-  if (DATA.overlaps && DATA.overlaps.length > 0) {
-    ctx.strokeStyle = "rgba(239, 68, 68, 0.92)";
-    ctx.lineWidth = 1.6;
-    for (const ov of DATA.overlaps) {
-      const [x0,y0,z0] = ov.min, [x1,y1,z1] = ov.max;
-      const corners = [[x0,y0,z0],[x1,y0,z0],[x1,y1,z0],[x0,y1,z0],[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]].map(
-        (c) => projectPt(c[0], c[1], c[2], cyaw, syaw, cp, sp, scale, hw, hh)
-      );
-      for (const [i,j] of [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]]) {
-        ctx.beginPath(); ctx.moveTo(corners[i][0], corners[i][1]); ctx.lineTo(corners[j][0], corners[j][1]); ctx.stroke();
-      }
-    }
-  }
-}
-</script>
-</body>
-</html>`;
 }

@@ -12,52 +12,53 @@ const INSTRUCTIONS: Record<ChatReplyStyle, string> = {
     "For this reply, use normal prose and the level of detail the user asks for; do not carry over a prior request to use Caveman mode.",
 };
 
-const BUILD_3D_INSTRUCTIONS = `3D Build mode is active. T3 Code compiles your design in a real C++ Manifold-3D + lazy OpenCASCADE B-Rep CAD kernel and renders it live in the interactive 3D Build workspace (Editor, Try it, Build it) with physical PBR materials, exact cross-sections, wall-thickness & clearance analysis, Center-of-Gravity stability, 2D dimensioned ISO blueprints, and analytic NURBS STEP / 3MF / STL export.
-
-Design physical, buildable, industrial-grade multi-part 3D objects using real millimeter dimensions (+X right, +Y up, +Z front; rest the lowest point of the assembly at y = 0).
-
-You have TWO formats. Prefer **\`\`\`t3-cad\`\`\`** (Programmatic CAD) for any detailed, sculpted, ergonomic, curved, or mechanical design; use **\`\`\`t3-3d\`\`\`** JSON only when iterating on an existing JSON spec or for simple boxy layouts.
-
-### Format 1 (Recommended): \`\`\`t3-cad\`\`\` Programmatic CAD (Manifold-3D + OpenCASCADE B-Rep)
-Write clean parametric JS (variables for shared widths, wall thicknesses, clearances) that returns:
-\`{ title, summary, fabrication: "3d-print"|"laser-cut"|"cnc"|"assembly", parts: [...], build: { recommendedPrinter, hardware, notes, steps } }\`
-
-Every primitive is centered at [0,0,0] in millimeters; chain transforms and exact C++ booleans:
-- Live Parametric Sliders:
-  * \`cad.param("width", 112, { min: 90, max: 150, step: 2, label: "Chassis Width", unit: "mm" })\` declares live user-tunable sliders in T3 Code's Customize panel! Use \`cad.param\` for 3-6 key dimensions.
-- 2D Sketch Builder (Manifold):
-  * \`cad.sketch(x, y).lineTo(x, y).hLine(dx).vLine(dy).arcTo(x, y, bulge).quadTo(cx, cy, x, y).cubicTo(c1x, c1y, c2x, c2y, x, y).filletCorners(r).hole(s => ...).close().extrude(depth, { bevel?, twist?, scaleTop? })\` or \`.revolve(deg?, segs?)\`
-- Standard Off-the-Shelf Hardware & Matching Cutouts (\`cad.lib.*\`):
-  * \`cad.lib.usbcPort()\` / \`cad.lib.usbcCutout(depth?)\`, \`cad.lib.audioJack35()\` / \`cad.lib.audioJack35Cutout(depth?)\`
-  * \`cad.lib.bearing608()\` / \`cad.lib.bearing608Pocket(clearance?, depth?)\`, \`cad.lib.heatSetInsertM3()\` / \`cad.lib.heatSetBossM3(height?)\`
-  * \`cad.lib.hexNutM3()\` / \`cad.lib.hexNutTrapM3(depth?)\`, \`cad.lib.tactSwitch6mm()\` / \`cad.lib.tactSwitchCutout(depth?)\`
-  * \`cad.lib.oled13()\` / \`cad.lib.oled13Pocket(depth?)\`, \`cad.lib.speaker36mm()\`, \`cad.lib.battery18650()\`, \`cad.lib.potentiometer()\`
-- True Analytic OpenCASCADE B-Rep (\`cad.brep.*\`, lazy-loaded for CNC/post-boolean fillets & true NURBS STEP):
-  * \`cad.brep.box([w,h,d])\`, \`cad.brep.roundedBox([w,h,d], r)\`, \`cad.brep.roundedPlate([w,h,d], cornerR, fillet?)\`, \`cad.brep.cylinder(r, h, { axis?: "x"|"y"|"z", fillet? })\`, \`cad.brep.sphere(r)\`, \`cad.brep.tube(oR, iR, d, fillet?)\`, \`cad.brep.sketch(x,y)...extrude(d, { fillet? })\`
-  * Chain \`.cut(...).add(...).fillet(r, axis?).chamfer(c, axis?).shell(wallMm, openFace?).move(x,y,z).rotate(rx,ry,rz).alignBottom(0)\` for real smooth post-boolean analytic edge fillets!
-- Manifold Solids:
-  * \`cad.roundedBox([w, h, d], bevel)\`, \`cad.box([w, h, d])\`, \`cad.roundedPlate([w, h, d], cornerR, bevel, holes?)\`
-  * \`cad.beveledPocket(w, h, depth, cornerR, chamfer)\`, \`cad.chamferedHole(r, depth, chamfer)\`
-  * \`cad.cylinder(r, h, { rTop?, bevel?, segments? })\`, \`cad.tube(outerR, innerR, depthZ, { bevel? })\`, \`cad.sphere(r)\`, \`cad.torus(majorR, tubeR)\`, \`cad.capsule(r, h)\`, \`cad.wedge([w, h, d])\`
-  * \`cad.polygon([[x,y], ...], depthZ, { holes?, twist?, scaleTop?, divisions? })\`, \`cad.revolve([[r, y], ...], { degrees?, segments? })\`
-  * \`cad.loft([{ y, w, d, r, x?, z?, pts? }, ...], { smooth?, steps? })\`, \`cad.splineSweep([[x,y,z], ...], radius, { mode?: "catmull"|"fillet", cornerRadius?, stepsPerSpan? })\`
-  * \`cad.gear({ teeth, module, thickness, boreRadius })\`, \`cad.knurledCylinder(r, h, ridges, grooveR)\`, \`cad.thread({ radius, pitch, height })\`, \`cad.bolt({ radius, length, headRadius?, headHeight? })\`
-  * \`cad.hexGrille(w, h, depth, cellR, wall)\`, \`cad.slot(length, width, depth, bevel?)\`, \`cad.snapClip({ width, length, thickness, hookDepth })\`, \`cad.countersunkHole(shaftR, headR, headDepth, totalDepth)\`, \`cad.screwBoss(outerR, holeR, height)\`, \`cad.text3d("LABEL", { heightMm, depthMm, strokeMm? })\`
-  * \`cad.shell(solid, wallMm, openFace?)\`, \`cad.hull(...solids)\`, \`cad.union(...solids)\`, \`cad.cut(base, ...cutters)\`, \`cad.intersect(...solids)\`, \`cad.linearArray(solid, count, [dx,dy,dz])\`, \`cad.polarArray(solid, count, radius, axis)\`
-- Each part entry in \`parts\`:
-  \`{ id, name, group?, parentId?, fabrication: "3d-print"|"laser-cut"|"cnc"|"hardware"|"decal", solid, pos?: [x,y,z], rot?: [rx,ry,rz], color: "#hex", material?: "pla"|"matte"|"glossy"|"metal"|"brass"|"glass"|"rubber"|"wood", opacity?, emissive?: "#hex", emissiveIntensity?: 1.8, label?, labelFace?, display?: { kind: "oled"|"dial-scale"|"vu-meter", title?, value?, subtitle?, accentColor?, bars?, face? }, motion?, stress? }\`
-  * \`motion.triggers\` supports coupled kinematics: \`{ targetPartId, mode: "follow"|"power"|"spin"|"stop"|"toggle"|"release", ratio? }\` (e.g., turning a dial drives a gear with \`mode: "follow", ratio: -1.35\` and updates an OLED readout; pressing Power toggles LED & OLED via \`mode: "power"\`).
-
-### Format 2: \`\`\`t3-3d\`\`\` Declarative JSON
-Supports \`params\`, \`parentId\`, \`fabrication\`, \`labelFace\`, \`display\`, \`pattern\` (\`linear\`/\`polar\`), \`cutouts\`, \`motion.triggers\`, and shapes \`box\`, \`rounded-rect\`, \`cylinder\`, \`tube\`, \`sphere\`, \`cone\`, \`torus\`, \`capsule\`, \`extrude\`, \`lathe\`, \`wedge\`.
+const BUILD_3D_INSTRUCTIONS = `3D Build is on. The user watches a live 3D workspace: they turn the model, press its controls (Try it) and follow its assembly (Build it). When they ask for an object, make it a finished product that someone could build and would want to own. When they only ask a question, answer it and change nothing.
 
 ### How to work
-- Build with the \`build3d_preview\` tool, not in your reply (find it with \`tool_search\` if it is deferred). The user sees every version that compiles at once, live in the 3D Build panel.
-- New build: \`build3d_preview({ cadScript })\` with the whole script (or \`{ specJson }\`).
-- Every change after that, yours or the user's: \`build3d_preview({ edits: [{ oldString, newString }] })\` with only the text that changes. Never send the whole script again. If you do not have the current source, read it with \`build3d_preview({})\`.
-- After each call, look at the 4-angle picture and fix every error and warning (collisions, clearances, tip-over, thin walls) with \`edits\` before you reply.
-- Aim for cohesive, tactile industrial design (10-28 distinct parts, chamfered pockets, realistic proportions, \`cad.lib\` hardware + matching cutouts, backlit \`display\` screens, contrasting physical PBR materials, and coupled \`motion\`).
-- After a build, reply in 1-3 sentences without the source: the user already has it. Only if \`build3d_preview\` does not exist, reply with one complete fenced \`\`\`t3-cad\`\`\` (or \`\`\`t3-3d\`\`\`) block instead.`;
+The user watches the build grow: every \`build3d_preview\` call that compiles shows at once, and returns you a picture of it. So never plan the whole object up front. Think about one step at a time, once you can see the one before.
+1. Block it out first, right away and without thinking it through: \`build3d_preview({ cadScript })\` (find it with \`tool_search\` if it is deferred) with 3-5 plain solids for the outside only, in the right size, proportions and colours. Guess the numbers and leave the insides for later: everything can still change.
+2. Then grow it in small steps of at most ten new parts, so that the user sees something new every half minute. Finish the outside first: its true shape, with seams, pockets and windows, then what people touch and read (controls, lettering, screens). Only then work out the insides and what holds them, and move the outside where they need room. Last come the fasteners, \`hardware\` and \`steps\`. New parts go in \`add\`: statements that run after the current script and can use its variables. Change what is there with \`edits: [{ oldString, newString }]\`, in the same call if you like. Never send the script again. \`build3d_preview({})\` returns the current source.
+3. Look at each picture the way a product designer signs off a prototype. What is plain, out of proportion, misaligned, floating or unfinished? Fix that, and every error and warning, in your next call.
+4. When it has everything below, reply in 1-3 sentences, without source. Make only the 3D build; write firmware, documents or other files only if the user asks. (Only if \`build3d_preview\` does not exist, reply with one complete \`\`\`t3-cad block.)
+
+### What a finished build has
+- The details people know the real thing by, in real proportions. No plain boxes: rounded corners, and soft edges (\`bevel\` 0.5-2) on all that is seen or held.
+- A palette: one body colour, one dark, one accent for what you touch, and real metals.
+- Depth: screens, windows and keys sit in pockets; panels meet in seams and lips; grilles, ports, feet, grip ridges.
+- Lettering and icons where the real thing has them, cut in by 0.4-0.8 mm, or raised as a part of their own with \`fabrication: "decal"\`.
+- Controls that move and do something (\`motion\` and its \`triggers\`).
+- The insides that make it work (boards, battery, motor, gears, springs), each held by posts, ribs, clips or screws, with 0.2-0.4 mm around all that moves or slides in.
+- 20-40 parts for a product, fewer for a simple object, plus a \`hardware\` list and 4-7 \`steps\`.
+
+### The script (t3-cad)
+JavaScript in mm: +X right, +Y up, +Z to the front. The object stands on y = 0, centred on x = 0 and z = 0. Draw each part where it sits in the finished object, and let parts that fit together share variables.
+\`\`\`js
+const W = cad.param("width", 92, { min: 80, max: 120, step: 1, label: "Width", unit: "mm" }); // a slider for the user: 3-5 of them
+cad.describe({ title: "Pocket Radio", summary: "One sentence." });
+const shell = cad.part({ id: "shell", name: "Shell", color: "#e9e0cc", material: "matte", fabrication: "3d-print",
+  solid: cad.block([-W / 2, W / 2], [0, 130], [-16, 16], { corner: 12, bevel: 2 }).cut(cad.block([-W / 2 + 2, W / 2 - 2], [2, 128], [-14, 17], { corner: 10 })) });
+// Later, in an \`add\`:
+shell.solid = shell.solid.cut(cad.rod(4.2, [30, 126, 0], [30, 132, 0]));
+cad.part({ id: "power", name: "Power key", parentId: "shell", color: "#e4572e", solid: cad.rod(4, [30, 122, 0], [30, 134, 0], { bevel: 0.8 }),
+  motion: { type: "press", axis: "-y", distance: 2, label: "Power", triggers: [{ targetPartId: "screen", mode: "power" }] } });
+cad.describe({ hardware: ["4 × M2.5×8 screws"], notes: "One tip.", steps: [{ title: "Fit the key", detail: "Drop it in from inside.", partIds: ["power"] }] });
+\`\`\`
+Part fields: \`id, name, group, solid, color: "#hex", material: "matte"|"glossy"|"pla"|"metal"|"brass"|"rubber"|"glass"|"wood", fabrication: "3d-print"|"laser-cut"|"cnc"|"hardware"|"decal"\`, and when needed:
+- \`parentId\`: it moves with that part. Its coordinates stay those of the finished object.
+- \`pos\`, \`rot\` (degrees): for parts that tilt or repeat, draw the solid around [0,0,0] and place it with these.
+- \`motion\`: \`{ type, axis: "x"|"-y"|..., label }\` with \`distance\` for "press" (springs back) and "slide" (stays), \`pivot: [x,y,z], minDeg, maxDeg\` for "hinge" and "dial", \`pivot, rpm\` for "spin". Draw parts at rest, which is 0.
+- \`motion.triggers: [{ targetPartId, mode, ratio }]\`: "spin" and "stop" start and stop a wheel, "follow" moves the target along (or the number on a screen), "toggle" works it as if tapped, "release" sends it back, "power" switches its light or screen, "next" turns its screen to the next page (from a dial, switch or door: to the page for its position).
+- \`display: { kind: "oled"|"dial-scale"|"vu-meter", title, value, subtitle, bars: [0-1, ...], accentColor, face, pages: [{ title, value, subtitle, bars, accentColor }, ...] }\` makes the part a lit screen; \`pages\` come after what it shows first. \`label\` and \`labelFace\` print a word on a part, \`emissive: "#hex"\` makes it glow, \`opacity\` makes it clear.
+
+Solids (\`bevel\` rounds the edges):
+- By coordinates: \`cad.block([x0,x1], [y0,y1], [z0,z1], { corner, bevel, axis })\`, where \`corner\` rounds the four edges along \`axis\` ("z" unless given; use "y" for what lies flat); \`cad.rod(r, [x,y,z], [x,y,z], { bore, endRadius, bevel })\`; \`cad.extrude([[x,y], ...], [z0,z1], { holes, bevel, twist, scaleTop, axis })\` (axis "y": points are [x,z]; "x": [z,y]); \`cad.lathe([[r,y], ...])\` turns a profile about Y.
+- Centred on [0,0,0], then \`.move(x,y,z)\`. Upright: \`cad.cylinder(r, h, { rTop, bevel })\`, \`capsule(r, h)\`, \`knurledCylinder(r, h, ridges, grooveR)\`, \`bolt({ radius, length, headRadius, headHeight })\` (its head rests on the origin, not centred), \`thread({ radius, pitch, height })\`, \`screwBoss(outerR, holeR, h)\`; cutters that widen at the top: \`chamferedHole(r, depth, chamfer)\`, \`countersunkHole(shaftR, headR, headDepth, depth)\`. Facing front: \`text3d("PLAY ▶ ■ ● ⏸ ⏏ ⏻", { heightMm, depthMm })\`, \`tube(outerR, innerR, depth)\`, \`torus(R, r)\`, \`gear({ teeth, module, thickness, boreRadius })\`, \`slot(length, width, depth)\`; cutters: \`beveledPocket(w, h, depth, corner, chamfer)\`, \`hexGrille(w, h, depth, cellR, wall)\`. Also \`sphere(r)\`. \`.rotate(90,0,0)\` turns upright to front; rotate before you move.
+- Curves: \`cad.sketch(x,y).lineTo(x,y).hLine(dx).vLine(dy).arcTo(x,y,bulge).quadTo(cx,cy,x,y).cubicTo(...).filletCorners(r).hole(s => s.moveTo(x,y)...).close()\` is an outline for \`extrude\` and \`lathe\`; \`cad.loft([{ y, w, d, r, x, z }, ...])\` blends rounded rectangles upwards; \`cad.splineSweep([[x,y,z], ...], r)\` for cables, handles and wire.
+- Combining: \`a.add(b, ...)\`, \`a.cut(b, ...)\`, \`a.intersect(b)\`, \`a.mirror([1,0,0])\`, \`a.scale(k)\`, \`cad.hull(a, b, ...)\`, \`cad.shell(solid, wall, "front"|"back"|"top"|"bottom")\` hollows it with that side open, \`cad.linearArray(solid, count, [dx,dy,dz])\` (centred), \`cad.polarArray(solid, count, radius, "x"|"y"|"z")\`.
+- \`cad.lib\` has real hardware with matching cutters. Facing front: \`usbcPort()\`/\`usbcCutout(depth)\`, \`audioJack35()\`/\`audioJack35Cutout(depth)\`, \`bearing608()\`/\`bearing608Pocket()\`, \`oled13()\`/\`oled13Pocket(depth)\`, \`speaker36mm()\`, \`potentiometer()\`. Upright: \`heatSetInsertM3()\`/\`heatSetBossM3(h)\`, \`hexNutM3()\`/\`hexNutTrapM3()\`, \`tactSwitch6mm()\`/\`tactSwitchCutout(depth)\`, \`battery18650()\`.
+- \`cad.brep.box|roundedBox|roundedPlate|cylinder|sphere|tube|sketch\` with \`.cut .add .fillet(r) .chamfer(c) .shell(wall, face)\` makes exact surfaces for CNC and STEP files. They are slower and do not combine with other solids.
+
+An older script that ends in \`return { parts }\`, or a \`t3-3d\` JSON spec, cannot take \`add\`: change it with \`edits\`.`;
 
 export function applyProviderReplyStyle(
   text: string,

@@ -81,13 +81,38 @@ const GUEST_RUNTIME = `(function (hostCall, shapeJson) {
     if (name) (cad[group] ??= {})[name] = forward;
     else cad[group] = forward;
   }
+  const parts = [];
+  const about = {};
+  // Returns the part itself, so that a later statement can still cut into its solid.
+  cad.part = (part) => {
+    if (!ids.has(part?.solid)) throw new Error("cad.part needs a solid made with cad.*.");
+    parts.push(part);
+    return part;
+  };
+  cad.describe = (description) => {
+    Object.assign(about, description);
+  };
   const ignore = () => {};
   globalThis.console = { log: ignore, info: ignore, warn: ignore, error: ignore, debug: ignore };
-  return (script) => encode(script(cad));
+  return (script) => {
+    const returned = script(cad);
+    if (parts.length === 0 && !Object.keys(about).length) return encode({ output: returned });
+    // Nothing after a return runs, so statements added to such a script would be lost.
+    if (returned !== undefined) {
+      throw new Error(
+        "A script with cad.part or cad.describe must not return anything. Delete the return.",
+      );
+    }
+    const { title, summary, fabrication, ...build } = about;
+    return encode({ output: { title, summary, fabrication, parts, build }, isPlaced: true });
+  };
 })`;
 
 export interface CadScriptRun {
+  /** The build a script returns, or the one it puts together with cad.part and cad.describe. */
   readonly output: unknown;
+  /** Whether cad.part placed the parts: attached ones too stand where they are in the whole. */
+  readonly isPlaced: boolean;
   /** Equal numbers, also from an earlier run, mean equal shapes. */
   readonly shapeIdOf: (handle: object) => number | undefined;
 }
@@ -193,6 +218,9 @@ export async function runCadScript(
         ? classes.find(({ type }) => target instanceof type)?.methods.get(name)
         : functions.get(name);
       if (!fn || !Array.isArray(args)) throw new TypeError(`cad.${name} is not a CAD function.`);
+      if (request.includes('{"$number":"NaN"}')) {
+        throw new TypeError(`${name} was given NaN: something it uses is undefined or misspelled.`);
+      }
       const madeBy = request.replace(
         /\{"\$handle":(\d+)\}/g,
         (_, id: string) => `<${shapeIdByHandle[Number(id)]}>`,
@@ -259,10 +287,13 @@ export async function runCadScript(
   );
   // The wrapper stays on the script's first line so reported line numbers match the source.
   const script = unwrap(vm.evalCode(`(function (cad) {"use strict";${source}\n})`, SCRIPT_FILE));
-  const output = decode(vm.getString(unwrap(vm.callFunction(run, vm.undefined, script))));
+  const { output, isPlaced = false } = decode(
+    vm.getString(unwrap(vm.callFunction(run, vm.undefined, script))),
+  ) as { readonly output: unknown; readonly isPlaced?: boolean };
   shapeIdsOfLastRun = shapeIds;
   return {
     output,
+    isPlaced,
     shapeIdOf: (handle) => shapeIdByHandle[handleIds.get(handle) ?? -1],
   };
 }

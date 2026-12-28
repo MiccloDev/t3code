@@ -146,7 +146,7 @@ export async function createStudioPathTracer(options: {
   const clayMode = studioPreset === "clay";
 
   for (const entry of entries) {
-    if (!entry.group.visible) continue;
+    if (!entry.mesh.visible) continue;
     entry.mesh.updateWorldMatrix(true, false);
     const geom = entry.mesh.geometry.clone();
     geom.applyMatrix4(entry.mesh.matrixWorld);

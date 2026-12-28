@@ -238,7 +238,7 @@ function extractCadPartsSummary(
   const results: Array<{ readonly key: string; readonly name: string; readonly color: string }> =
     [];
   const seen = new Set<string>();
-  const regex = /cad\.part\([^,]+,\s*\{([^}]{1,420})\}/g;
+  const regex = /\{\s*(id\s*:\s*["'`][^{}]{1,420})/g;
   for (const match of code.matchAll(regex)) {
     const body = match[1] ?? "";
     const idMatch = /id\s*:\s*["'`]([^"'`]+)["'`]/.exec(body);
@@ -352,13 +352,7 @@ export function Build3DCodeBlock(props: Build3DCodeBlockProps) {
               >
                 {title}
               </Text>
-              {isCad ? (
-                <View style={[styles.badge, { backgroundColor: chipBg, borderColor: chipBorder }]}>
-                  <Text style={[styles.badgeText, { color: textStyle.linkColor }]}>
-                    {gt`${{ count: cadMeta?.approxPartCount ?? cadParts.length }} parts`}
-                  </Text>
-                </View>
-              ) : validation ? (
+              {validation ? (
                 <View style={[styles.badge, { backgroundColor: chipBg, borderColor: chipBorder }]}>
                   <Text style={[styles.badgeText, { color: secondaryColor }]}>
                     {issueCount === 0 ? gt`DFM OK` : gt`${{ count: issueCount }} checks`}

@@ -719,6 +719,10 @@
       "types": "./src/build3dAnalysis.ts",
       "import": "./src/build3dAnalysis.ts"
     },
+    "./build3dDecals": {
+      "types": "./src/build3dDecals.ts",
+      "import": "./src/build3dDecals.ts"
+    },
     "./build3dDrawing": {
       "types": "./src/build3dDrawing.ts",
       "import": "./src/build3dDrawing.ts"
@@ -734,6 +738,10 @@
     "./build3dOcct": {
       "types": "./src/build3dOcct.ts",
       "import": "./src/build3dOcct.ts"
+    },
+    "./build3dPicture": {
+      "types": "./src/build3dPicture.ts",
+      "import": "./src/build3dPicture.ts"
     },
     "./build3dAssembly": {
       "types": "./src/build3dAssembly.ts",

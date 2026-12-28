@@ -30,18 +30,30 @@ export type Build3DPartFabrication = "3d-print" | "laser-cut" | "cnc" | "hardwar
 
 export type Build3DLabelFace = "front" | "top" | "back" | "left" | "right";
 
-export type Build3DMotionTriggerMode = "spin" | "stop" | "toggle" | "release" | "follow" | "power";
+export type Build3DMotionTriggerMode =
+  | "spin"
+  | "stop"
+  | "toggle"
+  | "release"
+  | "follow"
+  | "power"
+  | "next";
 
 export type Build3DDisplayKind = "oled" | "dial-scale" | "vu-meter";
 
-export interface Build3DDisplaySpec {
-  readonly kind: Build3DDisplayKind;
+interface Build3DDisplayPage {
   readonly title?: string | undefined;
   readonly value?: string | undefined;
   readonly subtitle?: string | undefined;
-  readonly accentColor?: string | undefined;
   readonly bars?: ReadonlyArray<number> | undefined;
+  readonly accentColor?: string | undefined;
+}
+
+export interface Build3DDisplaySpec extends Build3DDisplayPage {
+  readonly kind: Build3DDisplayKind;
   readonly face?: Build3DLabelFace | undefined;
+  /** What the screen shows after this, one for each time that a trigger says "next". */
+  readonly pages?: ReadonlyArray<Build3DDisplayPage> | undefined;
 }
 
 export interface Build3DMotionTrigger {
@@ -224,6 +236,8 @@ export interface Build3DValidationReport {
     readonly fitsStandardBed: boolean;
   } | null;
   readonly diagnostics: ReadonlyArray<Build3DDiagnostic>;
+  /** What the JSON says that nothing reads, for the agent that wrote it. */
+  readonly ignored?: ReadonlyArray<string> | undefined;
 }
 
 export interface Build3DPartDiff {
@@ -271,7 +285,7 @@ const VALID_CUTOUT_SHAPES = new Set<Build3DCutoutShape>([
   "capsule",
 ]);
 
-const VALID_MATERIALS = new Set<Build3DMaterialKind>([
+export const VALID_MATERIALS: ReadonlySet<Build3DMaterialKind> = new Set([
   "pla",
   "matte",
   "glossy",
@@ -289,7 +303,7 @@ const VALID_FABRICATIONS = new Set<Build3DFabrication>([
   "assembly",
 ]);
 
-const VALID_PART_FABRICATIONS = new Set<Build3DPartFabrication>([
+export const VALID_PART_FABRICATIONS: ReadonlySet<Build3DPartFabrication> = new Set([
   "3d-print",
   "laser-cut",
   "cnc",
@@ -297,7 +311,13 @@ const VALID_PART_FABRICATIONS = new Set<Build3DPartFabrication>([
   "decal",
 ]);
 
-const VALID_LABEL_FACES = new Set<Build3DLabelFace>(["front", "top", "back", "left", "right"]);
+export const VALID_LABEL_FACES: ReadonlySet<Build3DLabelFace> = new Set([
+  "front",
+  "top",
+  "back",
+  "left",
+  "right",
+]);
 
 const VALID_TRIGGER_MODES = new Set<Build3DMotionTriggerMode>([
   "spin",
@@ -306,9 +326,32 @@ const VALID_TRIGGER_MODES = new Set<Build3DMotionTriggerMode>([
   "release",
   "follow",
   "power",
+  "next",
 ]);
 
 const VALID_DISPLAY_KINDS = new Set<Build3DDisplayKind>(["oled", "dial-scale", "vu-meter"]);
+
+function parseDisplayPage(raw: object): Build3DDisplayPage {
+  const obj = raw as Record<string, unknown>;
+  const textOf = (value: unknown) =>
+    typeof value === "string" && value.trim() ? value.trim() : undefined;
+  const bars = Array.isArray(obj.bars)
+    ? obj.bars
+        .filter((n): n is number => typeof n === "number" && Number.isFinite(n))
+        .slice(0, 16)
+        .map((n) => Math.max(0, Math.min(1, n)))
+    : [];
+  return {
+    title: textOf(obj.title),
+    value: textOf(obj.value),
+    subtitle: textOf(obj.subtitle),
+    bars: bars.length > 0 ? bars : undefined,
+    accentColor:
+      typeof obj.accentColor === "string" && /^#[0-9a-fA-F]{3,8}$/.test(obj.accentColor.trim())
+        ? obj.accentColor.trim()
+        : undefined,
+  };
+}
 
 export function parseBuild3DDisplay(raw: unknown): Build3DDisplaySpec | undefined {
   if (!raw || typeof raw !== "object") return undefined;
@@ -317,28 +360,30 @@ export function parseBuild3DDisplay(raw: unknown): Build3DDisplaySpec | undefine
     typeof obj.kind === "string" && VALID_DISPLAY_KINDS.has(obj.kind as Build3DDisplayKind)
       ? (obj.kind as Build3DDisplayKind)
       : "oled";
-  const bars = Array.isArray(obj.bars)
-    ? obj.bars
-        .filter((n): n is number => typeof n === "number" && Number.isFinite(n))
-        .slice(0, 16)
-        .map((n) => Math.max(0, Math.min(1, n)))
-    : undefined;
+  const own = parseDisplayPage(obj);
+  const given = Array.isArray(obj.pages)
+    ? obj.pages
+        .filter((page) => page !== null && typeof page === "object")
+        .map((page) => parseDisplayPage({ accentColor: obj.accentColor, ...page }))
+    : [];
+  // Some builds list the first page among the others too, or give a screen only its pages.
+  const isSame = (page?: Build3DDisplayPage, other?: Build3DDisplayPage) =>
+    JSON.stringify(page) === JSON.stringify(other);
+  const isEmpty = !(own.title ?? own.value ?? own.subtitle ?? own.bars);
+  const shown = [...(isEmpty ? [] : [own]), ...given].filter(
+    (page, index, all) => index === 0 || !isSame(page, all[index - 1]),
+  );
+  while (shown.length > 1 && isSame(shown[0], shown.at(-1))) shown.pop();
+  const [first = own, ...pages] = shown;
   const face =
     typeof obj.face === "string" && VALID_LABEL_FACES.has(obj.face as Build3DLabelFace)
       ? (obj.face as Build3DLabelFace)
       : undefined;
   return {
     kind,
-    title: typeof obj.title === "string" && obj.title.trim() ? obj.title.trim() : undefined,
-    value: typeof obj.value === "string" && obj.value.trim() ? obj.value.trim() : undefined,
-    subtitle:
-      typeof obj.subtitle === "string" && obj.subtitle.trim() ? obj.subtitle.trim() : undefined,
-    accentColor:
-      typeof obj.accentColor === "string" && /^#[0-9a-fA-F]{3,8}$/.test(obj.accentColor.trim())
-        ? obj.accentColor.trim()
-        : undefined,
-    bars: bars && bars.length > 0 ? bars : undefined,
+    ...first,
     face,
+    pages: pages.length > 0 ? pages : undefined,
   };
 }
 
@@ -560,19 +605,41 @@ function parseTriggers(
   return triggers.length > 0 ? triggers : undefined;
 }
 
+const AXES: Readonly<Record<string, readonly [number, number, number]>> = {
+  x: [1, 0, 0],
+  y: [0, 1, 0],
+  z: [0, 0, 1],
+  "-x": [-1, 0, 0],
+  "-y": [0, -1, 0],
+  "-z": [0, 0, -1],
+};
+
+/** What agents call a motion, and how it moves: a press springs back, a dial turns in place. */
+const MOTION_TYPES: Readonly<Record<string, Build3DMotion["type"]>> = {
+  slide: "slide",
+  press: "slide",
+  hinge: "hinge",
+  dial: "hinge",
+  spin: "spin",
+};
+
+/** A hinge without a pivot turns about `origin`, which is where its part stands. */
 function parseMotion(
   raw: unknown,
   params: Readonly<Record<string, number>>,
+  origin: readonly [number, number, number],
 ): Build3DMotion | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const obj = raw as Record<string, unknown>;
   const label = typeof obj.label === "string" && obj.label.trim() ? obj.label.trim() : undefined;
   const calloutPoint = obj.calloutPoint ? asVec3(obj.calloutPoint, [0, 0, 0], params) : undefined;
   const triggers = parseTriggers(obj.triggers, params);
-  if (obj.type === "slide") {
+  const type = typeof obj.type === "string" ? MOTION_TYPES[obj.type] : undefined;
+  const axis = typeof obj.axis === "string" ? AXES[obj.axis] : obj.axis;
+  if (type === "slide") {
     return {
       type: "slide",
-      axis: asVec3(obj.axis, [0, -1, 0], params),
+      axis: asVec3(axis, [0, -1, 0], params),
       distance: asFiniteNumber(obj.distance, 4, params),
       springBack: typeof obj.springBack === "boolean" ? obj.springBack : true,
       label,
@@ -580,25 +647,26 @@ function parseMotion(
       triggers,
     };
   }
-  if (obj.type === "hinge") {
+  if (type === "hinge") {
     const pivotSpace =
       obj.pivotSpace === "local" || obj.pivotSpace === "world" ? obj.pivotSpace : undefined;
+    const isDial = obj.type === "dial";
     return {
       type: "hinge",
-      axis: asVec3(obj.axis, [1, 0, 0], params),
-      pivot: asVec3(obj.pivot, [0, 0, 0], params),
+      axis: asVec3(axis, isDial ? [0, 0, 1] : [1, 0, 0], params),
+      pivot: asVec3(obj.pivot, pivotSpace === "local" ? [0, 0, 0] : origin, params),
       pivotSpace,
       minDeg: asFiniteNumber(obj.minDeg, 0, params),
-      maxDeg: asFiniteNumber(obj.maxDeg, 60, params),
+      maxDeg: asFiniteNumber(obj.maxDeg, isDial ? 270 : 60, params),
       label,
       calloutPoint,
       triggers,
     };
   }
-  if (obj.type === "spin") {
+  if (type === "spin") {
     return {
       type: "spin",
-      axis: asVec3(obj.axis, [0, 0, 1], params),
+      axis: asVec3(axis, [0, 0, 1], params),
       rpm: asFiniteNumber(obj.rpm, 30, params),
       label,
       calloutPoint,
@@ -682,12 +750,14 @@ function parsePart(
         .filter((hole): hole is ReadonlyArray<readonly [number, number]> => hole !== undefined)
     : undefined;
   const opacityNum = obj.opacity !== undefined ? asFiniteNumber(obj.opacity, 1, params) : undefined;
+  const parentId =
+    typeof obj.parentId === "string" && obj.parentId.trim() ? obj.parentId.trim() : undefined;
+  const position = asVec3(obj.position, [0, size[1] / 2, 0], params);
   return {
     id: typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : `part-${index + 1}`,
     name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : `Part ${index + 1}`,
     group: typeof obj.group === "string" && obj.group.trim() ? obj.group.trim() : undefined,
-    parentId:
-      typeof obj.parentId === "string" && obj.parentId.trim() ? obj.parentId.trim() : undefined,
+    parentId,
     fabrication,
     shape,
     size,
@@ -700,7 +770,7 @@ function parsePart(
     centerXy: typeof obj.centerXy === "boolean" ? obj.centerXy : undefined,
     cutouts: parseCutouts(obj.cutouts, params),
     pattern: parsePattern(obj.pattern, params),
-    position: asVec3(obj.position, [0, size[1] / 2, 0], params),
+    position,
     rotation: obj.rotation ? asVec3(obj.rotation, [0, 0, 0], params) : undefined,
     color,
     material,
@@ -716,7 +786,8 @@ function parsePart(
     label: typeof obj.label === "string" && obj.label.trim() ? obj.label.trim() : undefined,
     labelFace,
     display: parseBuild3DDisplay(obj.display),
-    motion: parseMotion(obj.motion, params),
+    // An attached part gives its pivot from where it stands, and any other from the ground.
+    motion: parseMotion(obj.motion, params, parentId === undefined ? position : [0, 0, 0]),
     stress: parseBuild3DStress(obj.stress, params),
   };
 }
@@ -742,8 +813,8 @@ function parseBuildGuide(raw: unknown): Build3DBuildGuide | undefined {
   const steps: Build3DStep[] = [];
   if (Array.isArray(obj.steps)) {
     for (const item of obj.steps) {
-      if (!item || typeof item !== "object") continue;
-      const step = item as Record<string, unknown>;
+      const step = (typeof item === "string" ? { detail: item } : item) as Record<string, unknown>;
+      if (!step || typeof step !== "object") continue;
       const title = typeof step.title === "string" ? step.title.trim() : "";
       const detail = typeof step.detail === "string" ? step.detail.trim() : "";
       if (!title && !detail) continue;
@@ -757,16 +828,19 @@ function parseBuildGuide(raw: unknown): Build3DBuildGuide | undefined {
       });
     }
   }
-  const hardware = Array.isArray(obj.hardware)
-    ? obj.hardware.filter((item): item is string => typeof item === "string" && item.trim() !== "")
-    : undefined;
+  const textsOf = (value: unknown) =>
+    (Array.isArray(value) ? value : [value]).filter(
+      (item): item is string => typeof item === "string" && item.trim() !== "",
+    );
+  const hardware = textsOf(obj.hardware);
+  const notes = textsOf(obj.notes).map((note) => note.trim());
   return {
     recommendedPrinter:
       typeof obj.recommendedPrinter === "string" && obj.recommendedPrinter.trim()
         ? obj.recommendedPrinter.trim()
         : undefined,
-    hardware: hardware && hardware.length > 0 ? hardware : undefined,
-    notes: typeof obj.notes === "string" && obj.notes.trim() ? obj.notes.trim() : undefined,
+    hardware: hardware.length > 0 ? hardware : undefined,
+    notes: notes.join("\n") || undefined,
     steps,
   };
 }
@@ -925,34 +999,193 @@ function decodeJsonString(escaped: string): string {
 
 export function parseBuild3DMotion(
   raw: unknown,
-  params: Readonly<Record<string, number>> = {},
+  origin: readonly [number, number, number],
 ): Build3DMotion | undefined {
-  return parseMotion(raw, params);
+  return parseMotion(raw, {}, origin);
+}
+
+/** How far a motion is along before anyone moves its part, which then stands as it is drawn. */
+export function motionAtRest(motion: Build3DMotion): number {
+  if (motion.type !== "hinge") return 0;
+  const range = motion.maxDeg - motion.minDeg;
+  return range === 0 ? 0 : Math.min(1, Math.max(0, -motion.minDeg / range));
 }
 
 export function parseBuild3DGuide(raw: unknown): Build3DBuildGuide | undefined {
   return parseBuildGuide(raw);
 }
 
+/** What a field takes: one of a list, a hex colour, a direction, a point, numbers, or anything. */
+type FieldKind = ReadonlyArray<string> | "color" | "axis" | "point" | "numbers" | "any";
+type FieldKinds = Readonly<Record<string, FieldKind>>;
+
+const anyOf = (...fields: ReadonlyArray<string>): FieldKinds =>
+  Object.fromEntries(fields.map((field) => [field, "any"]));
+
+const GUIDE_FIELDS = anyOf("recommendedPrinter", "hardware", "notes", "steps");
+const SPEC_FIELDS: FieldKinds = {
+  ...anyOf("title", "summary", "units", "params", "parts", "build"),
+  fabrication: [...VALID_FABRICATIONS],
+};
+const STEP_FIELDS = anyOf("title", "detail", "partIds");
+/** Of a part whose shape is a solid that a script made. */
+const SOLID_PART_FIELDS: FieldKinds = {
+  ...anyOf("id", "name", "group", "parentId", "solid"),
+  color: "color",
+  material: [...VALID_MATERIALS],
+  opacity: "any",
+  emissive: "color",
+  emissiveIntensity: "any",
+  label: "any",
+  labelFace: [...VALID_LABEL_FACES],
+  display: "any",
+  motion: "any",
+  stress: "any",
+  fabrication: [...VALID_PART_FABRICATIONS],
+  pos: "point",
+  position: "point",
+  rot: "point",
+  rotation: "point",
+};
+const PART_FIELDS: FieldKinds = {
+  ...SOLID_PART_FIELDS,
+  shape: [...VALID_SHAPES],
+  ...anyOf("size", "bevel", "cornerRadius", "innerRadius", "points", "holes", "profile"),
+  ...anyOf("centerXy", "cutouts", "pattern"),
+};
+const DISPLAY_PAGE_FIELDS: FieldKinds = {
+  ...anyOf("title", "value", "subtitle"),
+  bars: "numbers",
+  accentColor: "color",
+};
+const DISPLAY_FIELDS: FieldKinds = {
+  ...DISPLAY_PAGE_FIELDS,
+  kind: [...VALID_DISPLAY_KINDS],
+  face: [...VALID_LABEL_FACES],
+  pages: "any",
+};
+const MOTION_FIELDS: FieldKinds = {
+  type: Object.keys(MOTION_TYPES),
+  axis: "axis",
+  ...anyOf("distance", "springBack"),
+  pivot: "point",
+  ...anyOf("pivotSpace", "minDeg", "maxDeg", "rpm", "label", "triggers"),
+  calloutPoint: "point",
+};
+const TRIGGER_FIELDS: FieldKinds = {
+  ...anyOf("targetPartId", "ratio"),
+  mode: [...VALID_TRIGGER_MODES],
+};
+
+const isPoint = (value: unknown) =>
+  Array.isArray(value) &&
+  value.length === 3 &&
+  // A t3-3d spec may give a coordinate as an expression of its params.
+  value.every((item) => typeof item === "string" || Number.isFinite(item));
+
+/** Why nothing reads a value, or null when something does. */
+function describeUnreadValue(value: unknown, kind: FieldKind): string | null {
+  if (kind === "any") return null;
+  if (kind === "color") {
+    return typeof value === "string" && /^#[0-9a-f]{3,8}$/i.test(value.trim())
+      ? null
+      : 'must be a hex colour such as "#e9e2d3"';
+  }
+  if (kind === "axis") {
+    return isPoint(value) || (typeof value === "string" && value in AXES)
+      ? null
+      : 'must be "x", "y", "z", "-x", "-y", "-z" or [x, y, z]';
+  }
+  if (kind === "point") return isPoint(value) ? null : "must be three numbers, [x, y, z]";
+  if (kind === "numbers") {
+    return Array.isArray(value) && value.every((item) => Number.isFinite(item))
+      ? null
+      : "must be a list of numbers from 0 to 1";
+  }
+  return kind.includes(value as string) ? null : `must be one of ${kind.join(", ")}`;
+}
+
+/**
+ * What a build says that nothing reads, told to the agent that wrote it. Without this a part whose
+ * motion has an unknown type or axis just does not move, or moves the wrong way.
+ */
+export function findIgnoredBuild3DFields(raw: unknown): ReadonlyArray<string> {
+  const ownersOf = new Map<string, string[]>();
+  const listed = new Set<FieldKinds>();
+  const asObject = (value: unknown) =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? (value as Readonly<Record<string, unknown>>)
+      : null;
+  const asList = (value: unknown) => (Array.isArray(value) ? (value as unknown[]) : []);
+  const note = (problem: string, owner: string) => {
+    ownersOf.set(problem, [...(ownersOf.get(problem) ?? []), owner]);
+  };
+  const read = (owner: string, path: string, value: unknown, kinds: FieldKinds) => {
+    for (const [field, item] of Object.entries(asObject(value) ?? {})) {
+      if (item === undefined || item === null) continue;
+      const kind = kinds[field];
+      const problem = kind === undefined ? "does not exist" : describeUnreadValue(item, kind);
+      if (problem) note(`${path}${field} ${problem}, so it was ignored`, owner);
+      if (kind === undefined) listed.add(kinds);
+    }
+  };
+
+  const spec = asObject(raw);
+  const guide = asObject(spec?.build);
+  const parts = asList(spec?.parts).map(asObject);
+  const partIds = new Set(parts.map((part) => part?.id));
+  read("build", "", spec, SPEC_FIELDS);
+  read("build", "", guide, GUIDE_FIELDS);
+  for (const [index, step] of asList(guide?.steps).entries()) {
+    const owner = `step ${index + 1}`;
+    read(owner, "", step, STEP_FIELDS);
+    for (const id of asList(asObject(step)?.partIds)) {
+      if (!partIds.has(id)) note(`partIds has "${String(id)}", which is not a part`, owner);
+    }
+  }
+  for (const [index, part] of parts.entries()) {
+    const owner = String(part?.id ?? `part ${index + 1}`);
+    read(owner, "", part, part?.solid ? SOLID_PART_FIELDS : PART_FIELDS);
+    read(owner, "display.", part?.display, DISPLAY_FIELDS);
+    for (const page of asList(asObject(part?.display)?.pages)) {
+      read(owner, "display.pages.", page, DISPLAY_PAGE_FIELDS);
+    }
+    read(owner, "motion.", part?.motion, MOTION_FIELDS);
+    for (const trigger of asList(asObject(part?.motion)?.triggers).map(asObject)) {
+      read(owner, "motion.triggers.", trigger, TRIGGER_FIELDS);
+      const target = parts.find((other) => other?.id === trigger?.targetPartId);
+      if (trigger?.mode === "next" && target && !parseBuild3DDisplay(target.display)?.pages) {
+        note(
+          `"next" does nothing to "${String(target.id)}", which has no other display.pages`,
+          owner,
+        );
+      }
+    }
+  }
+  return [
+    ...[...ownersOf].map(([problem, owners]) => `${problem}: ${owners.join(", ")}.`),
+    ...[...listed].map((kinds) => `Fields that exist there: ${Object.keys(kinds).join(", ")}.`),
+  ];
+}
+
 export interface CadScriptMetadata {
   readonly title: string;
   readonly summary?: string | undefined;
   readonly fabrication: Build3DFabrication;
-  readonly approxPartCount: number;
 }
 
 export function extractCadScriptMetadata(rawScript: string): CadScriptMetadata {
-  const titleMatch = /\btitle\s*:\s*["'`]([^"'`\n]+)["'`]/.exec(rawScript);
-  const summaryMatch = /\bsummary\s*:\s*["'`]([^"'`\n]+)["'`]/.exec(rawScript);
+  // A screen has a title too, so look where a script describes its build first.
+  const described = Math.max(rawScript.indexOf("cad.describe("), rawScript.lastIndexOf("\nreturn"));
+  const titleMatch = /\btitle\s*:\s*(["'`])(.+?)\1/.exec(rawScript.slice(Math.max(0, described)));
+  const summaryMatch = /\bsummary\s*:\s*(["'`])(.+?)\1/.exec(rawScript);
   const fabMatch = /\bfabrication\s*:\s*["'`](3d-print|laser-cut|cnc|assembly)["'`]/.exec(
     rawScript,
   );
-  const partSolidMatches = rawScript.match(/\bsolid\s*:/g);
   return {
-    title: titleMatch?.[1]?.trim() || "Parametric CAD Build",
-    summary: summaryMatch?.[1]?.trim() || undefined,
+    title: titleMatch?.[2]?.trim() || "Parametric CAD Build",
+    summary: summaryMatch?.[2]?.trim() || undefined,
     fabrication: (fabMatch?.[1] as Build3DFabrication | undefined) ?? "assembly",
-    approxPartCount: partSolidMatches ? partSolidMatches.length : 0,
   };
 }
 
@@ -1112,6 +1345,8 @@ export interface Mat4 {
   readonly m: Float64Array;
 }
 
+type Vec3 = readonly [number, number, number];
+
 export interface Aabb3 {
   readonly min: readonly [number, number, number];
   readonly max: readonly [number, number, number];
@@ -1186,6 +1421,71 @@ function transformPoint(
     m[1]! * x + m[5]! * y + m[9]! * z + m[13]!,
     m[2]! * x + m[6]! * y + m[10]! * z + m[14]!,
   ];
+}
+
+/** Turns a direction the opposite way to how `m` turns it. */
+function rotateBack(m: Float64Array, [x, y, z]: Vec3): Vec3 {
+  return [
+    m[0]! * x + m[1]! * y + m[2]! * z,
+    m[4]! * x + m[5]! * y + m[6]! * z,
+    m[8]! * x + m[9]! * y + m[10]! * z,
+  ];
+}
+
+/** The angles that turn the axes to these directions, as `mat4FromPosRotDeg` takes them. */
+function rotationOf(right: Vec3, up: Vec3, front: Vec3): Vec3 {
+  const ry = Math.asin(Math.min(1, Math.max(-1, front[0])));
+  // Looking straight along X, the other two angles turn about the same axis.
+  const [rx, rz] =
+    Math.abs(front[0]) > 0.999999
+      ? [Math.atan2(up[2], up[1]), 0]
+      : [Math.atan2(-front[1], front[2]), Math.atan2(-up[0], right[0])];
+  return [rx / DEG_TO_RAD, ry / DEG_TO_RAD, rz / DEG_TO_RAD];
+}
+
+/**
+ * Takes parts that are placed in the finished object, with their motions, and places each attached
+ * one from its parent instead, which is how a spec stores it.
+ */
+export function attachPlacedParts(parts: ReadonlyArray<Build3DPart>): ReadonlyArray<Build3DPart> {
+  const byId = new Map(parts.map((part) => [part.id, part]));
+  return parts.map((part) => {
+    const own = mat4FromPosRotDeg(part.position, part.rotation);
+    const parent = part.parentId === undefined ? undefined : byId.get(part.parentId);
+    const base = mat4FromPosRotDeg(parent?.position ?? [0, 0, 0], parent?.rotation);
+    const from = ([x, y, z]: Vec3, origin: Vec3): Vec3 => [
+      x - origin[0],
+      y - origin[1],
+      z - origin[2],
+    ];
+    return {
+      ...part,
+      position: parent ? rotateBack(base, from(part.position, parent.position)) : part.position,
+      rotation: parent?.rotation
+        ? rotationOf(
+            rotateBack(base, [own[0]!, own[1]!, own[2]!]),
+            rotateBack(base, [own[4]!, own[5]!, own[6]!]),
+            rotateBack(base, [own[8]!, own[9]!, own[10]!]),
+          )
+        : part.rotation,
+      motion: part.motion && {
+        ...part.motion,
+        axis: rotateBack(base, part.motion.axis),
+        calloutPoint:
+          part.motion.calloutPoint &&
+          rotateBack(own, from(part.motion.calloutPoint, part.position)),
+        ...(part.motion.type === "hinge" && {
+          pivotSpace: "local",
+          pivot: rotateBack(
+            base,
+            part.motion.pivotSpace === "local"
+              ? part.motion.pivot
+              : from(part.motion.pivot, part.position),
+          ),
+        }),
+      },
+    };
+  });
 }
 
 function getPartLocalBounds(part: Build3DPart): Aabb3 {
@@ -1607,10 +1907,14 @@ export function validateBuild3DSpec(
             message: `Hinge on "${part.name}" has zero angle range (${part.motion.minDeg}° to ${part.motion.maxDeg}°).`,
           });
         }
-        const pivotWorld =
-          part.motion.pivotSpace === "local" || part.parentId
-            ? transformPoint(entry.matrix, part.motion.pivot)
-            : part.motion.pivot;
+        const { pivot, pivotSpace } = part.motion;
+        const parent = part.parentId === undefined ? undefined : worldMap.get(part.parentId);
+        const [px, py, pz] = parent || pivotSpace === "local" ? part.position : [0, 0, 0];
+        const pivotWorld = transformPoint(parent?.matrix ?? mat4Identity(), [
+          px + pivot[0],
+          py + pivot[1],
+          pz + pivot[2],
+        ]);
         const dx = Math.max(0, worldAabb.min[0] - pivotWorld[0], pivotWorld[0] - worldAabb.max[0]);
         const dy = Math.max(0, worldAabb.min[1] - pivotWorld[1], pivotWorld[1] - worldAabb.max[1]);
         const dz = Math.max(0, worldAabb.min[2] - pivotWorld[2], pivotWorld[2] - worldAabb.max[2]);
@@ -1784,7 +2088,7 @@ export function parseAndValidateBuild3DSpec(rawJson: string): Build3DValidationR
       ],
     };
   }
-  return validateBuild3DSpec(spec);
+  return { ...validateBuild3DSpec(spec), ignored: findIgnoredBuild3DFields(parsed) };
 }
 
 export function diffBuild3DSpecs(prev: Build3DSpec, next: Build3DSpec): Build3DSpecDiff {

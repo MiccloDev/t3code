@@ -3,6 +3,7 @@ import type {
   AssemblyMassProperties,
 } from "@t3tools/shared/build3dAnalysis";
 import type { CompiledManifoldMesh } from "@t3tools/shared/build3dManifold";
+import { motionAtRest } from "@t3tools/shared/build3d";
 import { useGT, useMessages } from "gt-react";
 import { HandIcon, MousePointer2Icon, PointerIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
@@ -39,9 +40,19 @@ import {
   receiveDeskSun,
   type DeskStage,
 } from "./build3dDeskScene";
+import { grabPart } from "./build3dDrag";
+import { explodeParts, type PartExit } from "./build3dExplode";
 import { createFrameLoop } from "./build3dFrameLoop";
+import {
+  displayAfter,
+  motionValueOf,
+  playedMotionValueOf,
+  springsBack,
+  type Build3DMotionState,
+} from "./build3dMotion";
 import { createHoverOutline, type HoverOutline } from "./build3dOutline";
 import { createStudioPathTracer, type PathTracerHandle } from "./build3dPathTracer";
+import { findLabelSpots, labelFrameOf, movableEntryOf } from "./build3dPicking";
 import {
   computePartOverlaps,
   type Build3DOverlapBox,
@@ -103,7 +114,6 @@ export interface Build3DViewportProps {
   readonly pathTrace?: boolean | undefined;
   readonly turntable?: boolean | undefined;
   readonly showCenterOfMass?: boolean | undefined;
-  readonly poweredOffPartIds?: ReadonlySet<string> | undefined;
   readonly tryScene?: Build3DTryScene | undefined;
   readonly enableAo?: boolean | undefined;
   readonly toolMode: Build3DToolMode;
@@ -124,8 +134,7 @@ export interface Build3DViewportProps {
   readonly stressPartId: string | null;
   readonly stressLoadNewtons: number;
   readonly stressDirection: StressLoadDirection;
-  readonly motionValues: Readonly<Record<string, number>>;
-  readonly spinningPartIds?: ReadonlySet<string> | undefined;
+  readonly motion: Build3DMotionState;
   readonly playingMotion: boolean;
   readonly showAllCallouts?: boolean | undefined;
   /** The part moved last, whose travel is written into `motionReadoutRef`. */
@@ -143,6 +152,8 @@ export interface Build3DViewportProps {
   readonly viewportHandleRef?: { current: Build3DViewportHandle | null } | undefined;
   /** Controls floating over the bottom of the view, which models are framed clear of. */
   readonly controlsRef?: RefObject<HTMLElement | null> | undefined;
+  /** The same along the top of the view. */
+  readonly toolbarRef?: RefObject<HTMLElement | null> | undefined;
   readonly onSelectPart: (partId: string | null) => void;
   readonly onPathTraceSamples?: ((samples: number, maxSamples: number) => void) | undefined;
   readonly onTransformPart?:
@@ -207,6 +218,7 @@ interface ThreeRuntime {
   readonly nozzleGroup: THREE.Group;
   assemblyRoot: THREE.Group | null;
   entries: ReadonlyArray<BuiltPartEntry>;
+  exits: ReadonlyMap<string, PartExit>;
   displayStateByPartId: Map<string, string>;
   pathTracer: PathTracerHandle | null;
   pathTraceKey: string | null;
@@ -228,10 +240,19 @@ interface ThreeRuntime {
   lookChanged: boolean;
   playing: boolean;
   hasActiveSpinners: boolean;
+  /** Where each label points, in the frame of its part. */
+  labelSpots: ReadonlyMap<string, THREE.Vector3>;
+  /** Something may have come in front of a label since these were found. */
+  labelsStale: boolean;
+  labelsAgeSeconds: number;
   gizmoDragging: boolean;
   cameraInitializedKey: string | null;
   /** Set once someone turns or zooms the view, which then stays theirs. */
   cameraMoved: boolean;
+  /** The side the model is shown from until then. */
+  preset: Build3DCameraPreset;
+  framedPartCount: number;
+  framedExplodeAmount: number;
   disposed: boolean;
   measureAnchor: THREE.Vector3 | null;
   requestRender: () => void;
@@ -242,7 +263,17 @@ interface ThreeRuntime {
 const RAD_TO_DEG = 180 / Math.PI;
 const CLEAR_SHEET_TINT = new THREE.Color(0xc3e4ea);
 const VIEW_FOV = 36;
-const ASSEMBLY_VIEW = new THREE.Vector3(0.62, 0.48, 0.78).normalize();
+/** Where each preset looks at the model from. */
+const VIEWS: Readonly<Record<Build3DCameraPreset, THREE.Vector3>> = {
+  iso: new THREE.Vector3(0.62, 0.48, 0.78).normalize(),
+  front: new THREE.Vector3(0, 0, 1),
+  back: new THREE.Vector3(0, 0, -1),
+  side: new THREE.Vector3(1, 0, 0),
+  left: new THREE.Vector3(-1, 0, 0),
+  // Looking straight down, nothing would say which way is up.
+  top: new THREE.Vector3(0, 1, 0.001).normalize(),
+  under: new THREE.Vector3(0.45, -0.42, 0.72).normalize(),
+};
 
 function disposeObjectTree(root: THREE.Object3D): void {
   root.traverse((obj) => {
@@ -271,46 +302,6 @@ function clearGroup(group: THREE.Group): void {
     group.remove(child);
     disposeObjectTree(child);
   }
-}
-
-function applyCameraPreset(
-  camera: THREE.PerspectiveCamera,
-  controls: OrbitControls,
-  center: THREE.Vector3,
-  radius: number,
-  preset: Build3DCameraPreset,
-): void {
-  const dist = Math.max(radius * 2.95, 95);
-  switch (preset) {
-    case "front":
-      camera.position.set(center.x, center.y, center.z + dist);
-      break;
-    case "back":
-      camera.position.set(center.x, center.y, center.z - dist);
-      break;
-    case "side":
-      camera.position.set(center.x + dist, center.y, center.z);
-      break;
-    case "left":
-      camera.position.set(center.x - dist, center.y, center.z);
-      break;
-    case "top":
-      camera.position.set(center.x, center.y + dist, center.z + 0.01);
-      break;
-    case "under":
-      camera.position.set(
-        center.x + dist * 0.45,
-        Math.max(-radius * 0.55, center.y - dist * 0.42),
-        center.z + dist * 0.72,
-      );
-      break;
-    case "iso":
-    default:
-      camera.position.set(center.x + dist * 0.62, center.y + dist * 0.48, center.z + dist * 0.78);
-      break;
-  }
-  controls.target.copy(center);
-  controls.update();
 }
 
 function choosesDesk(
@@ -394,41 +385,68 @@ function printerBedBox([width, depth]: readonly [number, number, number]): THREE
   );
 }
 
-/** Shows all of what Build it lays out. Trays are arranged anew for the view's present shape. */
-function frameLayout(runtime: ThreeRuntime, props: Build3DViewportProps): void {
+function cornersOf({ min, max }: THREE.Box3): ReadonlyArray<THREE.Vector3> {
+  return [min.x, max.x].flatMap((x) =>
+    [min.y, max.y].flatMap((y) => [min.z, max.z].map((z) => new THREE.Vector3(x, y, z))),
+  );
+}
+
+function pointsToShow(runtime: ThreeRuntime, props: Build3DViewportProps) {
+  const points = runtime.entries.flatMap(({ mesh }) =>
+    cornersOf(new THREE.Box3().setFromObject(mesh)),
+  );
+  return props.mode === "plate" && props.buildPlateBedMm
+    ? [...points, ...cornersOf(printerBedBox(props.buildPlateBedMm))]
+    : points;
+}
+
+/** Fits the model into the part of the view that no controls cover. */
+function fitModel(
+  runtime: ThreeRuntime,
+  props: Build3DViewportProps,
+  from = isTabletop(props.mode) ? TABLE_VIEW : VIEWS[runtime.preset],
+): void {
   const { trays, camera, controls, renderer } = runtime;
-  const controlsHeight = props.controlsRef?.current?.offsetHeight ?? 0;
   const view = {
     width: renderer.domElement.clientWidth,
     height: renderer.domElement.clientHeight,
-    covered: controlsHeight,
+    covered: props.controlsRef?.current?.offsetHeight ?? 0,
+    coveredTop: props.toolbarRef?.current?.offsetHeight ?? 0,
   };
-  let points: ReadonlyArray<THREE.Vector3>;
-  if (trays) {
-    points = trays.arrange(view);
-    measureModel(runtime, props.mode);
-  } else {
-    const box = new THREE.Box3().copy(runtime.assemblyBox);
-    if (props.mode === "plate" && props.buildPlateBedMm) {
-      box.union(printerBedBox(props.buildPlateBedMm));
-    }
-    points = box.isEmpty()
-      ? []
-      : [box.min.x, box.max.x].flatMap((x) =>
-          [box.min.y, box.max.y].flatMap((y) =>
-            [box.min.z, box.max.z].map((z) => new THREE.Vector3(x, y, z)),
-          ),
-        );
-  }
+  // Trays are arranged anew for the view's present shape.
+  const trayPoints = trays?.arrange(view);
+  if (trays) measureModel(runtime, props.mode);
+  const points = trayPoints ?? pointsToShow(runtime, props);
   if (points.length === 0) return;
-  const from = isTabletop(props.mode) ? TABLE_VIEW : ASSEMBLY_VIEW;
   controls.target.copy(fitCamera(camera, from, points, view));
-  const distance = camera.position.distanceTo(controls.target);
-  controls.minDistance = distance * 0.08;
-  controls.maxDistance = distance * 2.5;
-  camera.far = distance * 4;
+  if (props.mode !== "editor" && props.mode !== "try") {
+    const distance = camera.position.distanceTo(controls.target);
+    controls.minDistance = distance * 0.08;
+    controls.maxDistance = distance * 2.5;
+    camera.far = distance * 4;
+  }
   controls.update();
   runtime.cameraMoved = false;
+}
+
+/** Shows the whole model, from the side that was last asked for unless another is given. */
+function frameModel(
+  runtime: ThreeRuntime,
+  props: Build3DViewportProps,
+  preset: Build3DCameraPreset = runtime.preset,
+): void {
+  runtime.preset = preset;
+  runtime.framedPartCount = props.spec.parts.length;
+  if (props.mode === "try" && preset === "iso") frameTryModel(runtime, props);
+  else fitModel(runtime, props);
+}
+
+function isCutOff({ camera }: ThreeRuntime, points: ReadonlyArray<THREE.Vector3>): boolean {
+  camera.updateMatrixWorld();
+  return points.some((point) => {
+    const { x, y } = point.project(camera);
+    return Math.abs(x) > 1 || Math.abs(y) > 1;
+  });
 }
 
 /** Checks and Photo Render need the studio's even light, so they put the desk away. */
@@ -636,7 +654,7 @@ function rebuildOverlays(
     props.plateLayerHeightMm !== null &&
     props.plateLayerHeightMm !== undefined;
   runtime.sectionCut.update(
-    runtime.entries.filter(({ group }) => group.visible),
+    runtime.entries.filter(({ mesh }) => mesh.visible),
     sectionActive ? runtime.clippingPlane : null,
     plateLayerActive ? 0x22d3ee : 0xf97316,
   );
@@ -833,13 +851,11 @@ function rebuildOverlays(
       transparent: true,
       opacity: 0.65,
     });
-    for (const entry of runtime.entries) {
-      if (!entry.group.visible || entry.parentId) continue;
-      if (entry.group.position.distanceToSquared(entry.basePosition) < 1.5) continue;
-      const g = new THREE.BufferGeometry().setFromPoints([
-        entry.basePosition.clone(),
-        entry.group.position.clone(),
-      ]);
+    for (const { part, group, mesh } of runtime.entries) {
+      const home = runtime.exits.get(part.id)?.home;
+      const at = group.getWorldPosition(new THREE.Vector3());
+      if (!home || !mesh.visible || at.distanceToSquared(home) < 1.5) continue;
+      const g = new THREE.BufferGeometry().setFromPoints([home, at]);
       const line = new THREE.Line(g, lineMat.clone());
       line.computeLineDistances();
       runtime.explodeGroup.add(line);
@@ -911,7 +927,7 @@ function syncTransformGizmo(runtime: ThreeRuntime, props: Build3DViewportProps):
     return;
   }
   const entry = runtime.entries.find((item) => item.part.id === props.selectedPartId);
-  if (!entry || !entry.group.visible) {
+  if (!entry || !entry.mesh.visible) {
     runtime.transformControls.detach();
     runtime.transformControls.enabled = false;
     return;
@@ -924,11 +940,11 @@ function syncTransformGizmo(runtime: ThreeRuntime, props: Build3DViewportProps):
 }
 
 function isSpinning(props: Build3DViewportProps, partId: string): boolean {
-  return props.playingMotion || (props.spinningPartIds?.has(partId) ?? false);
+  return props.playingMotion || props.motion.spinningIds.has(partId);
 }
 
-/** While motion plays, hinges and buttons take turns moving there and back. */
-function playedMotionValue(index: number, count: number, seconds: number): number {
+/** How far out a part is while motion plays: hinges and buttons take turns going there and back. */
+function playedShare(index: number, count: number, seconds: number): number {
   const turnSeconds = 1.8;
   const into = (seconds % (turnSeconds * count)) - index * turnSeconds;
   if (into < 0 || into > turnSeconds) return 0;
@@ -937,7 +953,7 @@ function playedMotionValue(index: number, count: number, seconds: number): numbe
 
 function describeMotion(runtime: ThreeRuntime, { id, motion }: Build3DPart): string {
   if (!motion) return "";
-  const value = runtime.animatedMotion[id] ?? 0;
+  const value = runtime.animatedMotion[id] ?? motionAtRest(motion);
   if (motion.type === "slide") return `${Math.abs(value * motion.distance).toFixed(1)} mm`;
   if (motion.type === "hinge") {
     return `${Math.round(Math.abs(motion.minDeg + value * (motion.maxDeg - motion.minDeg)))}°`;
@@ -945,18 +961,7 @@ function describeMotion(runtime: ThreeRuntime, { id, motion }: Build3DPart): str
   return `↻ ${(value + (runtime.spunAngles[id] ?? 0) / (Math.PI * 2)).toFixed(1)}`;
 }
 
-/** One part per kind of motion, or every part that moves. */
-function calloutParts(spec: Build3DSpec, showAll: boolean): ReadonlyArray<Build3DPart> {
-  const shownTypes = new Set<string>();
-  return spec.parts.filter(({ motion }) => {
-    if (!motion || (!showAll && shownTypes.has(motion.type))) return false;
-    shownTypes.add(motion.type);
-    return true;
-  });
-}
-
 function updatePartTransforms(runtime: ThreeRuntime, props: Build3DViewportProps): boolean {
-  const center = runtime.assemblyCenter;
   const axisVec = new THREE.Vector3();
   const pivotVec = new THREE.Vector3();
   const offsetVec = new THREE.Vector3();
@@ -966,10 +971,13 @@ function updatePartTransforms(runtime: ThreeRuntime, props: Build3DViewportProps
   let needsAnimationFrame = false;
 
   for (const entry of runtime.entries) {
-    const { part, group, basePosition, baseRotation } = entry;
-    const isHidden = props.hiddenPartIds.has(part.id);
-    group.visible = !isHidden;
-    if (isHidden) continue;
+    const { part, group, mesh, edges, decal, basePosition, baseRotation } = entry;
+    // Not the group, which holds the parts attached to this one.
+    mesh.visible = !props.hiddenPartIds.has(part.id);
+    if (!mesh.visible) {
+      edges.visible = false;
+      if (decal) decal.visible = false;
+    }
 
     if (runtime.gizmoDragging && runtime.transformControls.object === group) {
       continue;
@@ -978,26 +986,17 @@ function updatePartTransforms(runtime: ThreeRuntime, props: Build3DViewportProps
     group.position.copy(basePosition);
     group.rotation.copy(baseRotation);
 
-    if (props.explodeAmount > 0.01 && props.mode !== "plate" && props.mode !== "trays") {
-      if (!entry.parentId) {
-        offsetVec.subVectors(basePosition, center);
-        if (offsetVec.lengthSq() > 0.01) {
-          offsetVec.multiplyScalar(props.explodeAmount * 0.85);
-          group.position.add(offsetVec);
-        }
-      }
+    const exit = runtime.exits.get(part.id);
+    if (exit && props.explodeAmount > 0.01) {
+      group.position.addScaledVector(exit.offset, props.explodeAmount);
     }
-
-    if (isAssemblyMode && activeIds?.has(part.id) && !entry.parentId) {
-      offsetVec.subVectors(basePosition, center);
-      if (offsetVec.lengthSq() > 0.01) {
-        offsetVec.normalize().multiplyScalar(10);
-        group.position.add(offsetVec);
-      }
+    if (exit && isAssemblyMode && activeIds?.has(part.id)) {
+      const comesAlong = entry.parentId !== undefined && activeIds.has(entry.parentId);
+      if (!comesAlong) group.position.addScaledVector(exit.direction, 10);
     }
 
     if (part.motion && props.mode === "try") {
-      const targetVal = props.motionValues[part.id] ?? 0;
+      const targetVal = motionValueOf(part, props.motion.values);
       const currentVal = runtime.animatedMotion[part.id] ?? targetVal;
       if (Math.abs(targetVal - currentVal) > 0.002) {
         needsAnimationFrame = true;
@@ -1135,16 +1134,17 @@ function applyEntriesState(
 
   // Step 2: update materials, decals, dynamic OLED displays, edges, analysis heatmaps, and assembly step visibility.
   for (const entry of runtime.entries) {
-    const { part, group, mesh, edges, decal, baseMaterial } = entry;
-    if (!group.visible) continue;
+    const { part, mesh, edges, decal, baseMaterial } = entry;
+    if (!mesh.visible) continue;
 
-    const isPoweredOff = props.poweredOffPartIds?.has(part.id) ?? false;
+    const isPoweredOff = props.motion.unlitIds.has(part.id);
     if (part.display && entry.displayCanvas && entry.displayTexture) {
-      const dialDelta = props.motionValues[part.id] ?? 0;
-      const dispKey = `${isPoweredOff ? 0 : 1}:${dialDelta.toFixed(2)}`;
+      const dialDelta = props.motion.values[part.id] ?? 0;
+      const pageTurns = props.motion.pageTurns[part.id];
+      const dispKey = `${isPoweredOff ? 0 : 1}:${dialDelta.toFixed(2)}:${pageTurns}`;
       if (runtime.displayStateByPartId.get(part.id) !== dispKey) {
         runtime.displayStateByPartId.set(part.id, dispKey);
-        drawDisplayCanvas(entry.displayCanvas, part.display, {
+        drawDisplayCanvas(entry.displayCanvas, displayAfter(part.display, pageTurns), {
           powered: !isPoweredOff,
           dialDelta,
         });
@@ -1678,6 +1678,7 @@ export function Build3DViewport(props: Build3DViewportProps) {
       nozzleGroup,
       assemblyRoot: null,
       entries: [],
+      exits: new Map(),
       displayStateByPartId: new Map(),
       pathTracer: null,
       pathTraceKey: null,
@@ -1697,9 +1698,15 @@ export function Build3DViewport(props: Build3DViewportProps) {
       lookChanged: true,
       playing: false,
       hasActiveSpinners: false,
+      labelSpots: new Map(),
+      labelsStale: true,
+      labelsAgeSeconds: 0,
       gizmoDragging: false,
       cameraInitializedKey: null,
       cameraMoved: false,
+      preset: "iso",
+      framedPartCount: 0,
+      framedExplodeAmount: 0,
       disposed: false,
       measureAnchor: null,
       requestRender: () => frames.request(),
@@ -1715,9 +1722,9 @@ export function Build3DViewport(props: Build3DViewportProps) {
           setHoverHint(entry && { name: entry.part.name });
           applyEntriesState(runtime, latestPropsRef.current);
         } else {
-          const type = entry?.part.motion?.type;
-          renderer.domElement.style.cursor = !type ? "" : type === "slide" ? "pointer" : "grab";
-          setHoverHint(!type ? null : type === "slide" ? "press" : "drag");
+          const isButton = entry !== null && springsBack(entry.part);
+          renderer.domElement.style.cursor = !entry ? "" : isButton ? "pointer" : "grab";
+          setHoverHint(!entry ? null : isButton ? "press" : "drag");
         }
         runtime.requestRender();
       },
@@ -1761,8 +1768,11 @@ export function Build3DViewport(props: Build3DViewportProps) {
         const turn = takingTurns.indexOf(entry);
         const target =
           turn >= 0
-            ? playedMotionValue(turn, takingTurns.length, runtime.playedSeconds)
-            : (currentProps.motionValues[id] ?? 0);
+            ? playedMotionValueOf(
+                entry.part,
+                playedShare(turn, takingTurns.length, runtime.playedSeconds),
+              )
+            : motionValueOf(entry.part, currentProps.motion.values);
         const cur = runtime.animatedMotion[id] ?? target;
         const diff = target - cur;
         if (Math.abs(diff) > 0.002) {
@@ -1819,9 +1829,21 @@ export function Build3DViewport(props: Build3DViewportProps) {
       if (readout && moved) readout.textContent = describeMotion(runtime, moved.part);
       syncViewCubeDom(container.querySelector<HTMLDivElement>("[data-build3d-viewcube]"), camera);
 
+      const isMoving = motionMoving || needsDamp || turntableOn;
+      if (isMoving) runtime.labelsStale = true;
+      runtime.labelsAgeSeconds += dt;
+      // Finding them takes part of a frame, so not while someone turns the view.
+      const canFindLabels = !isMoving || (turntableOn && runtime.labelsAgeSeconds > 0.5);
+      if (currentProps.mode === "try" && runtime.labelsStale && canFindLabels) {
+        const { spec, showAllCallouts } = currentProps;
+        runtime.labelSpots = findLabelSpots(spec, runtime.entries, camera, showAllCallouts);
+        runtime.labelsStale = false;
+        runtime.labelsAgeSeconds = 0;
+      }
+
       const viewW = renderer.domElement.clientWidth;
       const viewH = renderer.domElement.clientHeight;
-      const occupied: { x: number; y: number }[] = [];
+      const occupied: { x: number; y: number; half: number }[] = [];
       const analysisActive = resolveEffectiveAnalysisMode(currentProps) !== "none";
       const placeLabel = (
         element: HTMLElement,
@@ -1831,22 +1853,24 @@ export function Build3DViewport(props: Build3DViewportProps) {
         const point = anchor.clone().project(camera);
         const px = ((point.x + 1) * viewW) / 2;
         const py = ((1 - point.y) * viewH) / 2;
+        // Half its width, going by its text: to read it, the browser would lay the page out again.
+        const half = (entry ? 18 : 8) + Math.min(28, element.textContent.length) * 3.1;
         let x = px;
         let y = py;
         if (entry) {
           const side = px < viewW / 2 ? -1 : 1;
-          x = Math.max(74, Math.min(viewW - 74, px + side * 96));
+          x = Math.max(half + 4, Math.min(viewW - half - 4, px + side * (half + 26)));
           y -= 30;
         }
         while (
           occupied.some(
-            (other) => Math.abs(other.x - x) < (entry ? 124 : 84) && Math.abs(other.y - y) < 28,
+            (other) => Math.abs(other.x - x) < other.half + half && Math.abs(other.y - y) < 28,
           )
         ) {
           y += 29;
         }
         element.hidden =
-          entry?.group.visible === false ||
+          entry?.mesh.visible === false ||
           Math.abs(point.z) > 1 ||
           px < 0 ||
           px > viewW ||
@@ -1860,16 +1884,19 @@ export function Build3DViewport(props: Build3DViewportProps) {
           line.style.width = `${Math.hypot(px - x, dy)}px`;
           line.style.transform = `rotate(${Math.atan2(dy, px - x)}rad)`;
         }
-        occupied.push({ x, y });
+        occupied.push({ x, y, half });
         element.style.transform = `translate(${x}px,${y}px) translate(-50%,-50%)`;
       };
       for (const element of container.querySelectorAll<HTMLElement>("[data-build3d-callout]")) {
-        const entry = runtime.entries.find(
-          ({ part }) => part.id === element.dataset.build3dCallout,
-        );
-        if (!entry) continue;
-        worldAnchorScratch.copy(entry.calloutLocalAnchor);
-        placeLabel(element, entry.group.localToWorld(worldAnchorScratch), entry);
+        const id = element.dataset.build3dCallout ?? "";
+        const spot = runtime.labelSpots.get(id);
+        const entry = spot && runtime.entries.find(({ part }) => part.id === id);
+        if (!entry) {
+          element.hidden = true;
+          continue;
+        }
+        const anchor = worldAnchorScratch.copy(spot).applyMatrix4(labelFrameOf(entry));
+        placeLabel(element, anchor, entry);
       }
       for (const element of container.querySelectorAll<HTMLElement>("[data-build3d-tray]")) {
         const anchor = runtime.trays?.labels.get(element.dataset.build3dTray ?? "");
@@ -1954,10 +1981,8 @@ export function Build3DViewport(props: Build3DViewportProps) {
       runtime.outline.setSize(w, h);
       runtime.pathTracer?.resize(w, h);
       runtime.refreshTryScene();
-      const currentProps = latestPropsRef.current;
-      if (!runtime.cameraMoved && runtime.assemblyRoot && currentProps.mode !== "editor") {
-        if (currentProps.mode === "try") frameTryModel(runtime, currentProps);
-        else frameLayout(runtime, currentProps);
+      if (!runtime.cameraMoved && runtime.assemblyRoot) {
+        frameModel(runtime, latestPropsRef.current);
       }
       runtime.requestRender();
     });
@@ -1975,10 +2000,11 @@ export function Build3DViewport(props: Build3DViewportProps) {
     const pointer = new THREE.Vector2();
     let downX = 0;
     let downY = 0;
-    let draggingMotionPartId: string | null = null;
-    let draggingMotionType: "slide" | "hinge" | "spin" | null = null;
-    let draggingMotionStartVal = 0;
-    let dragScreenDir = new THREE.Vector2(1, 0);
+    /** The part a pointer holds, and how it follows that pointer unless it is a button. */
+    let held: {
+      readonly partId: string;
+      readonly follow: ReturnType<typeof grabPart> | null;
+    } | null = null;
 
     const raycastHit = (event: PointerEvent): THREE.Intersection | null => {
       if (!runtime.assemblyRoot) return null;
@@ -1987,7 +2013,7 @@ export function Build3DViewport(props: Build3DViewportProps) {
       pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
       const meshes: THREE.Object3D[] = runtime.entries
-        .filter(({ group, mesh }) => group.visible && mesh.visible)
+        .filter(({ mesh }) => mesh.visible)
         .map(({ mesh }) => mesh);
       const cutting = runtime.sectionCut.group.visible;
       if (cutting) meshes.push(runtime.sectionCut.faces);
@@ -2006,15 +2032,6 @@ export function Build3DViewport(props: Build3DViewportProps) {
       return partId ?? partIds?.[hit.faceIndex ?? -1] ?? null;
     };
 
-    const findMovableEntry = (partId: string | null): BuiltPartEntry | null => {
-      if (!partId) return null;
-      let cur = runtime.entries.find((item) => item.part.id === partId) ?? null;
-      while (cur && !cur.part.motion && cur.parentId) {
-        cur = runtime.entries.find((item) => item.part.id === cur!.parentId) ?? null;
-      }
-      return cur?.part.motion ? cur : null;
-    };
-
     let hoverFrame: number | null = null;
     const stopHover = () => {
       if (hoverFrame !== null) cancelAnimationFrame(hoverFrame);
@@ -2022,7 +2039,7 @@ export function Build3DViewport(props: Build3DViewportProps) {
       runtime.hover(null);
     };
     const handleHover = (event: PointerEvent) => {
-      if (draggingMotionPartId) return;
+      if (held) return;
       const { mode } = latestPropsRef.current;
       if (
         (mode !== "try" && mode !== "trays") ||
@@ -2039,9 +2056,13 @@ export function Build3DViewport(props: Build3DViewportProps) {
       if (hoverFrame !== null) return;
       hoverFrame = requestAnimationFrame(() => {
         hoverFrame = null;
-        const partId = partIdAt(raycastHit(event));
-        const pointedAt = runtime.entries.find(({ part }) => part.id === partId) ?? null;
-        runtime.hover(mode === "trays" ? pointedAt : findMovableEntry(pointedAt?.part.id ?? null));
+        const hit = raycastHit(event);
+        const partId = partIdAt(hit);
+        runtime.hover(
+          mode === "trays"
+            ? (runtime.entries.find(({ part }) => part.id === partId) ?? null)
+            : movableEntryOf(runtime.entries, hit?.object),
+        );
       });
     };
 
@@ -2052,77 +2073,36 @@ export function Build3DViewport(props: Build3DViewportProps) {
       const currentProps = latestPropsRef.current;
       if (currentProps.mode === "try" && event.button === 0) {
         const hit = raycastHit(event);
-        const partId = partIdAt(hit);
-        const entry = findMovableEntry(partId);
-        if (entry?.part.motion && hit) {
-          draggingMotionPartId = entry.part.id;
-          draggingMotionType = entry.part.motion.type;
-          draggingMotionStartVal = currentProps.motionValues[entry.part.id] ?? 0;
+        const entry = movableEntryOf(runtime.entries, hit?.object);
+        if (entry && hit) {
+          const { clientWidth: width, clientHeight: height } = renderer.domElement;
+          const value = motionValueOf(entry.part, currentProps.motion.values);
+          const follow = springsBack(entry.part)
+            ? null
+            : grabPart({ entry, point: hit.point, value, camera, view: { width, height } });
+          held = { partId: entry.part.id, follow };
           controls.enabled = false;
-          if (entry.part.motion.type !== "slide") renderer.domElement.style.cursor = "grabbing";
-
-          if (entry.part.motion.type === "hinge") {
-            const axis = new THREE.Vector3(...entry.part.motion.axis).normalize();
-            const isLocal =
-              entry.part.motion.pivotSpace === "local" || entry.parentId !== undefined;
-            const pivotWorld = new THREE.Vector3(...entry.part.motion.pivot);
-            if (isLocal) {
-              pivotWorld.add(entry.basePosition);
-              if (entry.group.parent) entry.group.parent.localToWorld(pivotWorld);
-            }
-            const lever = hit.point.clone().sub(pivotWorld);
-            const tangent = new THREE.Vector3().crossVectors(axis, lever);
-            if (entry.part.motion.maxDeg < entry.part.motion.minDeg) tangent.negate();
-            if (tangent.lengthSq() > 1e-4) {
-              tangent.normalize().multiplyScalar(10);
-              const p0 = hit.point.clone().project(camera);
-              const p1 = hit.point.clone().add(tangent).project(camera);
-              dragScreenDir.set(p1.x - p0.x, -(p1.y - p0.y));
-              if (dragScreenDir.lengthSq() > 1e-6) {
-                dragScreenDir.normalize();
-              } else {
-                dragScreenDir.set(1, 0);
-              }
-            }
-          }
-
-          if (entry.part.motion.type === "slide") {
-            currentProps.onSetMotionValue(entry.part.id, 1);
-          }
+          if (follow) renderer.domElement.style.cursor = "grabbing";
+          else currentProps.onSetMotionValue(entry.part.id, 1);
         }
       }
     };
 
     const handlePointerMove = (event: PointerEvent) => {
-      if (!draggingMotionPartId || !draggingMotionType) return;
-      const dx = event.clientX - downX;
-      const dy = event.clientY - downY;
+      if (!held?.follow) return;
+      const [dx, dy] = [event.clientX - downX, event.clientY - downY];
       if (Math.hypot(dx, dy) <= 5) return;
-      if (draggingMotionType === "hinge") {
-        const projected = dx * dragScreenDir.x + dy * dragScreenDir.y;
-        const nextVal = Math.min(1, Math.max(0, draggingMotionStartVal + projected / 140));
-        latestPropsRef.current.onSetMotionValue(draggingMotionPartId, nextVal);
-      } else if (draggingMotionType === "spin") {
-        const delta = (dx - dy) / 180;
-        latestPropsRef.current.onSetMotionValue(
-          draggingMotionPartId,
-          draggingMotionStartVal + delta,
-        );
-      }
+      latestPropsRef.current.onSetMotionValue(held.partId, held.follow(dx, dy));
     };
 
     const handlePointerUp = (event: PointerEvent) => {
       if (runtime.gizmoDragging) return;
       const currentProps = latestPropsRef.current;
-      if (draggingMotionPartId) {
-        const entry = runtime.entries.find((item) => item.part.id === draggingMotionPartId);
-        if (entry?.part.motion?.type === "slide") {
-          currentProps.onTriggerPartMotion(draggingMotionPartId);
-        } else if (Math.hypot(event.clientX - downX, event.clientY - downY) <= 5) {
-          currentProps.onTriggerPartMotion(draggingMotionPartId);
+      if (held) {
+        if (!held.follow || Math.hypot(event.clientX - downX, event.clientY - downY) <= 5) {
+          currentProps.onTriggerPartMotion(held.partId);
         }
-        draggingMotionPartId = null;
-        draggingMotionType = null;
+        held = null;
         controls.enabled = true;
         stopHover();
         return;
@@ -2236,11 +2216,9 @@ export function Build3DViewport(props: Build3DViewportProps) {
         return;
       }
 
-      if (partId && currentProps.mode === "try") {
-        const movable = findMovableEntry(partId);
-        if (movable) {
-          currentProps.onTriggerPartMotion(movable.part.id);
-        }
+      if (currentProps.mode === "try") {
+        const movable = movableEntryOf(runtime.entries, hit?.object);
+        if (movable) currentProps.onTriggerPartMotion(movable.part.id);
       }
       currentProps.onSelectPart(partId);
     };
@@ -2328,6 +2306,7 @@ export function Build3DViewport(props: Build3DViewportProps) {
     const { root, entries } = buildAssemblyScene(props.spec, props.compiledMeshes);
     runtime.assemblyRoot = root;
     runtime.entries = entries;
+    runtime.exits = explodeParts(entries);
     // Photo Render draws from its own copy of the parts, so it starts over.
     runtime.pathTraceKey = null;
     runtime.hover(null);
@@ -2394,21 +2373,17 @@ export function Build3DViewport(props: Build3DViewportProps) {
 
     const onDesk = choosesDesk(runtime, props.mode, props.tryScene);
     const cameraKey = `${props.mode}:${props.spec.title}:${onDesk}:${props.buildPlateBedMm}`;
-    if (runtime.trays || runtime.cameraInitializedKey !== cameraKey) {
+    if (runtime.cameraInitializedKey !== cameraKey) {
       runtime.cameraInitializedKey = cameraKey;
-      if (trying) {
-        frameTryModel(runtime, latestPropsRef.current);
-      } else if (props.mode !== "editor") {
-        frameLayout(runtime, latestPropsRef.current);
-      } else {
-        applyCameraPreset(
-          runtime.camera,
-          runtime.controls,
-          runtime.assemblyCenter,
-          runtime.assemblyRadius,
-          "iso",
-        );
-      }
+      frameModel(runtime, latestPropsRef.current, "iso");
+    } else if (
+      runtime.trays ||
+      (!runtime.cameraMoved &&
+        (runtime.framedPartCount !== props.spec.parts.length ||
+          isCutOff(runtime, pointsToShow(runtime, latestPropsRef.current))))
+    ) {
+      // A build that grows while it is watched stays in view.
+      frameModel(runtime, latestPropsRef.current);
     }
 
     const result = applyEntriesState(runtime, latestPropsRef.current);
@@ -2458,7 +2433,7 @@ export function Build3DViewport(props: Build3DViewportProps) {
     if (!runtime || runtime.disposed) return;
     if (!props.playingMotion) runtime.playedSeconds = 0;
     runtime.playing = props.playingMotion;
-    runtime.hasActiveSpinners = (props.spinningPartIds?.size ?? 0) > 0;
+    runtime.hasActiveSpinners = props.motion.spinningIds.size > 0;
     if (!runtime.playing && !runtime.hasActiveSpinners && !props.movedPartId) {
       runtime.spunAngles = {};
     }
@@ -2466,7 +2441,20 @@ export function Build3DViewport(props: Build3DViewportProps) {
       dressTryScene(runtime, props);
       if (!runtime.cameraMoved) frameTryModel(runtime, props);
     }
+    const explodes = runtime.framedExplodeAmount !== props.explodeAmount;
+    const allInView = explodes && !isCutOff(runtime, pointsToShow(runtime, props));
     const result = applyEntriesState(runtime, props);
+    runtime.labelsStale = true;
+    if (explodes) {
+      runtime.framedExplodeAmount = props.explodeAmount;
+      if (!runtime.cameraMoved) frameModel(runtime, props);
+      else if (allInView) {
+        // From the side that the user turned it to, unless they look at a detail.
+        const { camera, controls } = runtime;
+        fitModel(runtime, props, camera.position.clone().sub(controls.target).normalize());
+        runtime.cameraMoved = true;
+      }
+    }
     props.onStressSummary?.(result.stressSummary);
     props.onOverhangSummary?.(result.overhangSummary);
     props.onThicknessSummary?.(result.thicknessSummary);
@@ -2547,18 +2535,7 @@ export function Build3DViewport(props: Build3DViewportProps) {
   useEffect(() => {
     const runtime = runtimeRef.current;
     if (!runtime || runtime.disposed || !props.cameraPresetRequest) return;
-    if (latestPropsRef.current.mode === "try" && props.cameraPresetRequest.preset === "iso") {
-      frameTryModel(runtime, latestPropsRef.current);
-      runtime.requestRender();
-      return;
-    }
-    applyCameraPreset(
-      runtime.camera,
-      runtime.controls,
-      runtime.assemblyCenter,
-      runtime.assemblyRadius,
-      props.cameraPresetRequest.preset,
-    );
+    frameModel(runtime, latestPropsRef.current, props.cameraPresetRequest.preset);
     runtime.pathTracer?.syncCamera();
     runtime.requestRender();
   }, [props.cameraPresetRequest]);
@@ -2566,13 +2543,7 @@ export function Build3DViewport(props: Build3DViewportProps) {
   const handleViewCubePreset = (preset: Build3DCameraPreset) => {
     const runtime = runtimeRef.current;
     if (!runtime || runtime.disposed) return;
-    applyCameraPreset(
-      runtime.camera,
-      runtime.controls,
-      runtime.assemblyCenter,
-      runtime.assemblyRadius,
-      preset,
-    );
+    frameModel(runtime, latestPropsRef.current, preset);
     runtime.pathTracer?.syncCamera();
     runtime.requestRender();
   };
@@ -2585,22 +2556,24 @@ export function Build3DViewport(props: Build3DViewportProps) {
     >
       {props.mode === "editor" ? <Build3DViewCube onSelectPreset={handleViewCubePreset} /> : null}
       {props.mode === "try"
-        ? calloutParts(props.spec, props.showAllCallouts === true).map((part) => (
-            <button
-              key={part.id}
-              type="button"
-              hidden
-              data-build3d-callout={part.id}
-              onClick={() => props.onTriggerPartMotion(part.id)}
-              className="absolute top-0 left-0 rounded-lg text-xs font-medium text-black shadow-md transition-shadow hover:ring-2 hover:ring-ring"
-            >
-              <span className="pointer-events-none absolute top-1/2 left-1/2 -z-10 h-px origin-left bg-white/95 shadow-sm after:absolute after:-top-0.5 after:right-0 after:size-1.5 after:rounded-full after:bg-white" />
-              <span className="flex max-w-40 items-center gap-1.5 rounded-lg bg-white/95 px-2 py-1">
-                <MousePointer2Icon className="size-3 shrink-0" />
-                <span className="truncate">{part.motion?.label ?? part.name}</span>
-              </span>
-            </button>
-          ))
+        ? props.spec.parts.map(({ id, name, motion }) =>
+            motion ? (
+              <button
+                key={id}
+                type="button"
+                hidden
+                data-build3d-callout={id}
+                onClick={() => props.onTriggerPartMotion(id)}
+                className="absolute top-0 left-0 rounded-lg text-xs font-medium text-black shadow-md transition-shadow hover:ring-2 hover:ring-ring"
+              >
+                <span className="pointer-events-none absolute top-1/2 left-1/2 -z-10 h-px origin-left bg-white/95 shadow-sm after:absolute after:-top-0.5 after:right-0 after:size-1.5 after:rounded-full after:bg-white" />
+                <span className="flex max-w-52 items-center gap-1.5 rounded-lg bg-white/95 px-2 py-1">
+                  <MousePointer2Icon className="size-3 shrink-0" />
+                  <span className="truncate">{motion.label ?? name}</span>
+                </span>
+              </button>
+            ) : null,
+          )
         : null}
       {props.mode === "trays"
         ? Array.from(new Set(props.spec.parts.map((part) => trayNameOf(part, props.spec)))).map(

@@ -6,6 +6,7 @@ it.each([
   { shape: "wide", view: { width: 1520, height: 1080, covered: 96 } },
   { shape: "side panel", view: { width: 540, height: 860, covered: 150 } },
   { shape: "short", view: { width: 900, height: 360, covered: 110 } },
+  { shape: "topped", view: { width: 540, height: 620, covered: 120, coveredTop: 90 } },
 ])("fits a table into the clear part of a $shape view", ({ view }) => {
   for (const [width, depth] of [
     [400, 260],
@@ -25,7 +26,8 @@ it.each([
       }),
     );
     const clear = clearSize(view);
-    const margin = (view.height - view.covered - clear.height) / 2;
+    const coveredTop = view.coveredTop ?? 0;
+    const margin = coveredTop + (view.height - view.covered - coveredTop - clear.height) / 2;
     expect(seen.min.x).toBeGreaterThan((view.width - clear.width) / 2 - 0.5);
     expect(seen.max.x).toBeLessThan((view.width + clear.width) / 2 + 0.5);
     expect(seen.min.y).toBeGreaterThan(margin - 0.5);

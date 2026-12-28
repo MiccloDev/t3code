@@ -84,9 +84,7 @@ export function Build3DArtifactCard(props: {
               {cadMeta
                 ? props.isStreaming
                   ? gt`3D Builds · Streaming parametric CAD...`
-                  : cadMeta.approxPartCount > 0
-                    ? gt`3D Builds · ${{ parts: cadMeta.approxPartCount }} CAD parts · Watertight Manifold`
-                    : gt`3D Builds · Watertight Manifold CAD`
+                  : (cadMeta.summary ?? gt`3D Builds`)
                 : spec && metrics
                   ? props.isStreaming
                     ? gt`3D Builds · Streaming ${{ parts: spec.parts.length }} parts...`

@@ -3,6 +3,7 @@ import type {
   Build3DSource,
   CompiledBuild3DModel,
 } from "@t3tools/shared/build3dAssembly";
+import { placeBuild3DDecal, type Build3DDecalArea } from "@t3tools/shared/build3dDecals";
 import {
   sliceAssemblyLayerToolpaths,
   type CompiledManifoldMesh,
@@ -16,9 +17,11 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { m } from "~/i18n/messages";
 import { applyTriplanarBoxUVs, drawDisplayCanvas, getMaterialTextures } from "./build3dMaterials";
+import { raycastPart } from "./build3dPicking";
 import {
   expandPatternInstances,
   inferPartFabrication,
+  type Aabb3,
   type Build3DCutout,
   type Build3DMaterialKind,
   type Build3DPart,
@@ -783,24 +786,47 @@ function createPartMaterial(
   }
 }
 
+const DISPLAY_CANVAS_PX = 1024;
+
 function relativeLuminance(hexColor: string): number {
   const c = new THREE.Color(hexColor);
   return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 }
 
-function createLabelDecal(part: Build3DPart, geometry: THREE.BufferGeometry): THREE.Mesh | null {
-  if (!part.label || typeof document === "undefined") return null;
+/** Lays a picture flat on the part, just off its surface. */
+function makeDecalMesh(area: Build3DDecalArea, material: THREE.MeshBasicMaterial): THREE.Mesh {
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(area.width, area.height), material);
+  const right = new THREE.Vector3(...area.right);
+  const up = new THREE.Vector3(...area.up);
+  const out = new THREE.Vector3().crossVectors(right, up);
+  mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, out));
+  mesh.position.set(...area.center);
+  return mesh;
+}
+
+function boundsOf(geometry: THREE.BufferGeometry): Aabb3 | null {
   geometry.computeBoundingBox();
   const box = geometry.boundingBox;
-  if (!box) return null;
+  return (
+    box && {
+      min: [box.min.x, box.min.y, box.min.z],
+      max: [box.max.x, box.max.y, box.max.z],
+    }
+  );
+}
 
-  const face = part.labelFace ?? "front";
-  const boxW = Math.max(1, box.max.x - box.min.x);
-  const boxH = Math.max(1, box.max.y - box.min.y);
-  const boxD = Math.max(1, box.max.z - box.min.z);
+function makeCanvasTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  texture.needsUpdate = true;
+  return texture;
+}
 
-  const availW = face === "left" || face === "right" ? boxD : boxW;
-  const availH = face === "top" ? boxD : boxH;
+function createLabelDecal(part: Build3DPart, geometry: THREE.BufferGeometry): THREE.Mesh | null {
+  if (!part.label || typeof document === "undefined") return null;
+  const bounds = boundsOf(geometry);
+  if (!bounds) return null;
 
   const fontPx = 112;
   const padX = 42;
@@ -828,54 +854,17 @@ function createLabelDecal(part: Build3DPart, geometry: THREE.BufferGeometry): TH
   ctx.font = font;
   ctx.fillText(part.label, canvasW / 2, canvasH / 2 + 2, canvasW - padX);
 
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
-  texture.needsUpdate = true;
-
-  // Preserve exact canvas aspect ratio inside available face bounds (never squash text).
-  const aspect = canvasW / canvasH;
-  const maxW = availW * 0.82;
-  const maxH = availH * (availH > 40 ? 0.22 : 0.72);
-  let decalW = maxW;
-  let decalH = decalW / aspect;
-  if (decalH > maxH) {
-    decalH = maxH;
-    decalW = decalH * aspect;
-  }
-
-  const plane = new THREE.PlaneGeometry(decalW, decalH);
-  const mat = new THREE.MeshBasicMaterial({
-    map: texture,
-    transparent: true,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
-  const mesh = new THREE.Mesh(plane, mat);
-  const cx = (box.min.x + box.max.x) / 2;
-  const cy = (box.min.y + box.max.y) / 2;
-  const cz = (box.min.z + box.max.z) / 2;
-  const offset = 0.14;
-
-  if (face === "top") {
-    mesh.rotation.x = -Math.PI / 2;
-    mesh.position.set(cx, box.max.y + offset, cz);
-  } else if (face === "back") {
-    mesh.rotation.y = Math.PI;
-    mesh.position.set(cx, cy, box.min.z - offset);
-  } else if (face === "right") {
-    mesh.rotation.y = Math.PI / 2;
-    mesh.position.set(box.max.x + offset, cy, cz);
-  } else if (face === "left") {
-    mesh.rotation.y = -Math.PI / 2;
-    mesh.position.set(box.min.x - offset, cy, cz);
-  } else {
-    const yPos = boxH > 55 ? box.min.y + boxH * 0.16 : cy;
-    mesh.position.set(cx, yPos, box.max.z + offset);
-  }
-
+  const mesh = makeDecalMesh(
+    placeBuild3DDecal(part, bounds, canvasW / canvasH),
+    new THREE.MeshBasicMaterial({
+      map: makeCanvasTexture(canvas),
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+  );
   mesh.userData = { partId: part.id, isLabel: true };
   return mesh;
 }
@@ -951,59 +940,26 @@ function createDisplayDecal(
   readonly texture: THREE.CanvasTexture;
 } | null {
   if (!part.display || typeof document === "undefined") return null;
-  geometry.computeBoundingBox();
-  const box = geometry.boundingBox;
-  if (!box) return null;
+  const bounds = boundsOf(geometry);
+  if (!bounds) return null;
 
-  const face = part.display.face ?? part.labelFace ?? "front";
-  const boxW = Math.max(1, box.max.x - box.min.x);
-  const boxH = Math.max(1, box.max.y - box.min.y);
-  const boxD = Math.max(1, box.max.z - box.min.z);
-
-  const availW = face === "left" || face === "right" ? boxD : boxW;
-  const availH = face === "top" ? boxD : boxH;
+  const area = placeBuild3DDecal(part, bounds);
+  const pixelsPerMm = DISPLAY_CANVAS_PX / Math.max(area.width, area.height);
   const canvas = document.createElement("canvas");
-  canvas.width = 1024;
-  canvas.height = 512;
-  drawDisplayCanvas(canvas, part.display, { powered: true, dialDelta: 0 });
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
-  texture.needsUpdate = true;
-
-  const decalW = availW * 0.93;
-  const decalH = availH * 0.9;
-  const plane = new THREE.PlaneGeometry(decalW, decalH);
-  const mat = new THREE.MeshBasicMaterial({
-    map: texture,
-    toneMapped: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
-  const mesh = new THREE.Mesh(plane, mat);
-  const cx = (box.min.x + box.max.x) / 2;
-  const cy = (box.min.y + box.max.y) / 2;
-  const cz = (box.min.z + box.max.z) / 2;
-  const offset = 0.16;
-
-  if (face === "top") {
-    mesh.rotation.x = -Math.PI / 2;
-    mesh.position.set(cx, box.max.y + offset, cz);
-  } else if (face === "back") {
-    mesh.rotation.y = Math.PI;
-    mesh.position.set(cx, cy, box.min.z - offset);
-  } else if (face === "right") {
-    mesh.rotation.y = Math.PI / 2;
-    mesh.position.set(box.max.x + offset, cy, cz);
-  } else if (face === "left") {
-    mesh.rotation.y = -Math.PI / 2;
-    mesh.position.set(box.min.x - offset, cy, cz);
-  } else {
-    mesh.position.set(cx, cy, box.max.z + offset);
-  }
-
+  canvas.width = Math.max(1, Math.round(area.width * pixelsPerMm));
+  canvas.height = Math.max(1, Math.round(area.height * pixelsPerMm));
+  drawDisplayCanvas(canvas, part.display);
+  const texture = makeCanvasTexture(canvas);
+  const mesh = makeDecalMesh(
+    area,
+    new THREE.MeshBasicMaterial({
+      map: texture,
+      toneMapped: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+  );
   mesh.userData = { partId: part.id, isLabel: true, isDisplay: true };
   return { mesh, canvas, texture };
 }
@@ -1056,6 +1012,7 @@ export function buildAssemblyScene(
     );
     // Checks recolour the mesh's material; `baseMaterial` keeps the look to go back to.
     const mesh = new THREE.Mesh(geometry, baseMaterial.clone());
+    mesh.raycast = raycastPart;
     mesh.castShadow = part.material !== "glass";
     mesh.receiveShadow = true;
     mesh.name = part.id;
@@ -1338,7 +1295,7 @@ export function buildOverhangSupportColumns(
   const normalMatrix = new THREE.Matrix3();
 
   for (const entry of entries) {
-    if (!entry.group.visible) continue;
+    if (!entry.mesh.visible) continue;
     if (targetPartId !== null && entry.part.id !== targetPartId) continue;
     if (entry.part.material === "glass") continue;
     const geom = entry.mesh.geometry;
@@ -1379,7 +1336,7 @@ export function buildOverhangSupportColumns(
   // Raycast downward from each overhang cell so support columns stop cleanly on the first
   // solid surface underneath rather than piercing through lower parts or sills.
   const solidMeshes = entries
-    .filter((e) => e.group.visible && e.part.material !== "glass")
+    .filter((e) => e.mesh.visible && e.part.material !== "glass")
     .map((e) => e.mesh);
   const raycaster = new THREE.Raycaster();
   const rayOrigin = new THREE.Vector3();

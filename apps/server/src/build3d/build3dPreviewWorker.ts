@@ -11,7 +11,7 @@ import {
   compileBuild3DAssembly,
   type CompiledBuild3DAssembly,
 } from "@t3tools/shared/build3dAssembly";
-import { renderCompiledBuild3DPreviewHtml } from "@t3tools/shared/build3dManifold";
+import { renderCompiledBuild3DPreviewHtml } from "@t3tools/shared/build3dPicture";
 
 import type { Build3DPreviewRequest, Build3DWorkerReply } from "./Build3DPreview.ts";
 
@@ -38,7 +38,12 @@ function previewCompiledBuild(
 ): Build3DWorkerReply | null {
   const { validation, massProperties: mass, clearanceReport: clearances } = build;
   if (!validation?.report.summary || !mass || !clearances) return null;
-  const diagnostics: Diagnostic[] = [...validation.report.diagnostics];
+  const diagnostics: Diagnostic[] = [
+    ...validation.report.diagnostics,
+    ...(build.ignored ?? []).map(
+      (message) => ({ severity: "warning", code: "ignored", partIds: [], message }) as const,
+    ),
+  ];
   if (!mass.stable) {
     diagnostics.push({
       severity: "warning",
@@ -86,9 +91,9 @@ async function previewBuild({
   appearance,
 }: Build3DPreviewRequest): Promise<Build3DWorkerReply> {
   if (language === "t3-3d") {
-    const { spec, parseError, diagnostics } = parseAndValidateBuild3DSpec(text);
+    const { spec, parseError, diagnostics, ignored } = parseAndValidateBuild3DSpec(text);
     if (!spec) return { ok: false, parseError, summary: null, diagnostics };
-    const build = await compileBuild3DAssembly({ kind: "json", spec });
+    const build = { ...(await compileBuild3DAssembly({ kind: "json", spec })), ignored };
     return previewCompiledBuild(build, appearance) ?? previewDeclaredSpec(spec, appearance);
   }
   const build = await compileBuild3DAssembly({ kind: "cad", cadScript: text });

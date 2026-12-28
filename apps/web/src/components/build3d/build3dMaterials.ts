@@ -1,3 +1,8 @@
+import {
+  DISPLAY_BACKGROUND,
+  DISPLAY_FONT,
+  layOutBuild3DDisplay,
+} from "@t3tools/shared/build3dDecals";
 import * as THREE from "three";
 import type { Build3DDisplaySpec, Build3DMaterialKind } from "./build3dSchema";
 
@@ -434,10 +439,7 @@ export function getEditorStudioBackdrop(
   return tex;
 }
 
-/**
- * Renders a crisp high-resolution backlit OLED / dial-scale / VU-meter graphic display onto a canvas
- * (supports dynamic live frequency/needle shifts and power-off unlit obsidian glass state).
- */
+/** Draws a part's screen, lit with what the build shows on it or as dark glass. */
 export function drawDisplayCanvas(
   canvas: HTMLCanvasElement,
   display: Build3DDisplaySpec,
@@ -445,147 +447,34 @@ export function drawDisplayCanvas(
 ): void {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  const W = canvas.width;
-  const H = canvas.height;
-  const powered = options?.powered !== false;
-  const accent = display.accentColor ?? "#38f5b8";
+  const { width, height } = canvas;
+  ctx.fillStyle = DISPLAY_BACKGROUND;
+  ctx.fillRect(0, 0, width, height);
 
-  // Deep obsidian OLED substrate + subtle recessed inner frame
-  ctx.fillStyle = "#070a0f";
-  ctx.fillRect(0, 0, W, H);
-
-  if (!powered) {
-    // Realistic unlit dark glass with ultra-subtle matrix reflection
-    const offGrad = ctx.createLinearGradient(0, 0, W, H);
-    offGrad.addColorStop(0, "rgba(255,255,255,0.05)");
-    offGrad.addColorStop(0.45, "rgba(255,255,255,0.0)");
-    offGrad.addColorStop(1, "rgba(255,255,255,0.03)");
-    ctx.fillStyle = offGrad;
-    ctx.fillRect(0, 0, W, H);
-    ctx.strokeStyle = "rgba(148,163,184,0.14)";
-    ctx.lineWidth = 4;
-    ctx.strokeRect(18, 18, W - 36, H - 36);
+  if (options?.powered === false) {
+    const sheen = ctx.createLinearGradient(0, 0, width, height);
+    sheen.addColorStop(0, "rgba(255,255,255,0.05)");
+    sheen.addColorStop(0.45, "rgba(255,255,255,0.0)");
+    sheen.addColorStop(1, "rgba(255,255,255,0.03)");
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, width, height);
     return;
   }
 
-  // Subtle CRT/OLED pixel scanline sheen
-  ctx.fillStyle = "rgba(56, 245, 184, 0.03)";
-  for (let y = 0; y < H; y += 8) {
-    ctx.fillRect(0, y, W, 2);
-  }
-
-  // Hairline precision screen border
-  ctx.strokeStyle = "rgba(148, 163, 184, 0.28)";
-  ctx.lineWidth = 3;
-  ctx.strokeRect(20, 20, W - 40, H - 40);
-
-  // Top telemetry status header
-  const padX = 48;
-  ctx.fillStyle = "rgba(226, 232, 240, 0.72)";
-  ctx.font = "700 34px ui-monospace, SFMono-Regular, Menlo, monospace";
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  ctx.fillText((display.title ?? "T3 AUDIO").toUpperCase(), padX, 74);
-
-  // Signal strength bars (top-right)
-  const bars = display.bars ?? [0.35, 0.55, 0.75, 0.9, 1.0];
-  const barBaseX = W - padX - bars.length * 22 - 74;
-  for (let i = 0; i < bars.length; i += 1) {
-    const bh = Math.round(12 + bars[i]! * 32);
-    ctx.fillStyle = i < bars.length - 1 ? accent : "rgba(148,163,184,0.35)";
-    ctx.fillRect(barBaseX + i * 20, 92 - bh, 12, bh);
-  }
-  // Battery icon
-  const bx = W - padX - 58;
-  ctx.strokeStyle = "rgba(226, 232, 240, 0.75)";
-  ctx.lineWidth = 3;
-  ctx.strokeRect(bx, 58, 50, 28);
-  ctx.fillStyle = "rgba(226, 232, 240, 0.75)";
-  ctx.fillRect(bx + 50, 66, 6, 12);
-  ctx.fillStyle = accent;
-  ctx.fillRect(bx + 5, 63, 34, 18);
-
-  // Separator line
-  ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(padX, 114);
-  ctx.lineTo(W - padX, 114);
-  ctx.stroke();
-
-  // Dynamic numeric readout if value starts with a number & dialDelta shifts it
-  let displayVal = display.value ?? "98.5";
-  const dialDelta = options?.dialDelta ?? 0;
-  const numMatch = /^(\d+(?:\.\d+)?)(.*)$/.exec(displayVal.trim());
-  let normalizedPos = 0.48;
-  if (numMatch && Math.abs(dialDelta) > 0.001) {
-    const baseNum = Number(numMatch[1]);
-    const shifted = Math.max(87.5, Math.min(108.0, baseNum + dialDelta * 6.4));
-    displayVal = `${shifted.toFixed(1)}${numMatch[2] ?? ""}`;
-    normalizedPos = (shifted - 87.5) / (108.0 - 87.5);
-  } else if (numMatch) {
-    const baseNum = Number(numMatch[1]);
-    if (baseNum >= 87 && baseNum <= 108) {
-      normalizedPos = (baseNum - 87.5) / (108.0 - 87.5);
+  for (const mark of layOutBuild3DDisplay(display, { width, height }, options?.dialDelta)) {
+    ctx.fillStyle = mark.color;
+    if (mark.type === "bar") {
+      ctx.fillRect(mark.x, mark.y, mark.width, mark.height);
+      continue;
     }
+    ctx.font = `700 ${mark.size}px ${DISPLAY_FONT}`;
+    ctx.shadowColor = mark.color;
+    ctx.shadowBlur = mark.glow ? mark.size * 0.14 : 0;
+    ctx.fillText(mark.text, mark.x, mark.y, mark.maxWidth);
+    ctx.shadowBlur = 0;
   }
-
-  // Hero glowing numeric readout
-  ctx.save();
-  ctx.shadowColor = accent;
-  ctx.shadowBlur = 18;
-  ctx.fillStyle = "#f8fafc";
-  ctx.font = "700 176px Inter, ui-monospace, SFMono-Regular, system-ui, sans-serif";
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillText(displayVal, padX, 244);
-  ctx.restore();
-
-  // Right-side unit & STEREO badge
-  ctx.fillStyle = accent;
-  ctx.font = "700 44px ui-monospace, SFMono-Regular, Menlo, monospace";
-  ctx.textAlign = "right";
-  ctx.fillText(display.subtitle ?? "MHz", W - padX, 214);
-  ctx.fillStyle = "rgba(56, 245, 184, 0.16)";
-  ctx.fillRect(W - padX - 186, 254, 186, 46);
-  ctx.strokeStyle = accent;
-  ctx.lineWidth = 2.5;
-  ctx.strokeRect(W - padX - 186, 254, 186, 46);
-  ctx.fillStyle = accent;
-  ctx.font = "700 28px ui-monospace, SFMono-Regular, Menlo, monospace";
-  ctx.textAlign = "center";
-  ctx.fillText("STEREO", W - padX - 93, 278);
-
-  // Bottom analog tuning frequency ruler + glowing orange indicator needle
-  const scaleY = 408;
-  const scaleW = W - padX * 2;
-  ctx.strokeStyle = "rgba(148, 163, 184, 0.36)";
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.moveTo(padX, scaleY);
-  ctx.lineTo(W - padX, scaleY);
-  ctx.stroke();
-
-  const ticks = 28;
-  for (let i = 0; i <= ticks; i += 1) {
-    const tx = padX + (i / ticks) * scaleW;
-    const major = i % 7 === 0;
-    ctx.strokeStyle = major ? "rgba(226, 232, 240, 0.8)" : "rgba(148, 163, 184, 0.35)";
-    ctx.lineWidth = major ? 3 : 2;
-    ctx.beginPath();
-    ctx.moveTo(tx, scaleY - (major ? 22 : 12));
-    ctx.lineTo(tx, scaleY + (major ? 10 : 5));
-    ctx.stroke();
-  }
-
-  // Glowing orange frequency needle
-  const nx = padX + Math.max(0.03, Math.min(0.97, normalizedPos)) * scaleW;
-  ctx.save();
-  ctx.shadowColor = "#f97316";
-  ctx.shadowBlur = 14;
-  ctx.fillStyle = "#f97316";
-  ctx.fillRect(nx - 4, scaleY - 34, 8, 56);
-  ctx.restore();
 }
 
 /**

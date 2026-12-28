@@ -5,6 +5,7 @@ import {
   expandPatternInstances,
   inferPartFabrication,
   parseAndValidateBuild3DSpec,
+  parseBuild3DDisplay,
   parsePartialBuild3DSpec,
   renderBuild3DPreviewHtml,
 } from "./build3d.ts";
@@ -87,6 +88,29 @@ describe("build3d shared core", () => {
     const html = renderBuild3DPreviewHtml(report.spec!, report, "light");
     expect(html).toContain("Parametric Box");
     expect(html).toContain("Isometric");
+  });
+
+  it("starts a screen on its first page, whether or not that is listed again", () => {
+    const [locked, open] = [{ value: "LOCKED" }, { value: "OPEN" }];
+    const displays = [
+      { ...locked, pages: [open] },
+      { ...locked, pages: [locked, open] },
+      { ...locked, pages: [open, locked] },
+      { pages: [locked, open] },
+      { ...locked, pages: [locked] },
+      { ...locked, pages: [{}] },
+    ].map((display) => parseBuild3DDisplay({ accentColor: "#0f0", ...display }));
+    expect(
+      displays.map((display) => [display?.value, display?.pages?.map(({ value }) => value)]),
+    ).toEqual([
+      ["LOCKED", ["OPEN"]],
+      ["LOCKED", ["OPEN"]],
+      ["LOCKED", ["OPEN"]],
+      ["LOCKED", ["OPEN"]],
+      ["LOCKED", undefined],
+      ["LOCKED", [undefined]],
+    ]);
+    expect(displays[3]).toMatchObject({ accentColor: "#0f0", pages: [{ accentColor: "#0f0" }] });
   });
 
   it("expands linear and polar patterns and infers per-part fabrication", () => {

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   compileDeclarativeSpecWithManifold,
   executeCadScriptWithManifold,
-  renderCompiledBuild3DPreviewHtml,
   sliceAssemblyLayerContours,
   validateCompiledBuild3D,
 } from "./build3dManifold.ts";
@@ -12,6 +11,7 @@ import {
   resolveSpecWorldTransforms,
 } from "./build3d.ts";
 import { computeAssemblyMassProperties } from "./build3dAnalysis.ts";
+import { renderCompiledBuild3DPreviewHtml } from "./build3dPicture.ts";
 
 describe("build3dManifold WASM CAD kernel", () => {
   it("makes a part again only when a parameter reaches its shape", async () => {
@@ -217,9 +217,13 @@ describe("build3dManifold WASM CAD kernel", () => {
     expect(validation.estimatedPlaGrams).toBeGreaterThan(5);
     expect(validation.report.summary?.minY).toBeCloseTo(0, 1);
 
-    const html = renderCompiledBuild3DPreviewHtml(result, validation, "light");
-    expect(html).toContain("Parametric CAD Test");
-    expect(html).toContain("posB64");
+    const title = `Radio <img src="x">`;
+    const html = renderCompiledBuild3DPreviewHtml(
+      { ...result, spec: { ...result.spec!, title } },
+      validation,
+    );
+    expect(html).toContain("Radio &lt;img");
+    expect(html).not.toContain("<img");
   });
 
   it("keeps attached parts where they were drawn when their parent is drawn away from the origin", async () => {
@@ -249,6 +253,187 @@ describe("build3dManifold WASM CAD kernel", () => {
     // Both points are given in the flap's own coordinates, so they move along with its origin.
     const { motion } = world.get("flap")!.part;
     expect(motion).toMatchObject({ pivot: [0, 4, 0], calloutPoint: [0, -3, 1] });
+  });
+
+  it("keeps parts from cad.part where they are drawn, whatever they are attached to", async () => {
+    const script = (attached: boolean) => `
+      const on = (parentId) => (${attached} ? { parentId } : {});
+      cad.part({ id: "stand", solid: cad.block([-40, 40], [0, 10], [-30, 30], { corner: 4 }) });
+      cad.part({ id: "panel", solid: cad.block([-30, 30], [-20, 20], [-2, 2]), pos: [0, 40, 5], rot: [-35, 20, 0], ...on("stand") });
+      cad.part({ id: "dial", solid: cad.cylinder(6, 8), pos: [12, 44, 11], rot: [55, 20, 10], ...on("panel"),
+        motion: { type: "dial", axis: "z" } });
+      cad.part({ id: "lid", solid: cad.block([-10, 10], [60, 64], [0, 20]), ...on("panel"),
+        motion: { type: "hinge", axis: "x", pivot: [0, 60, 0], maxDeg: 90, calloutPoint: [0, 64, 18] } });
+      cad.part({ id: "fan", solid: cad.block([20, 22], [30, 50], [30, 32]), ...on("dial"),
+        motion: { type: "spin", axis: "z", pivot: [21, 30, 31] } });`;
+    const tidy = (value: number) => Math.round(value * 1e4) / 1e4 + 0;
+    const build = async (attached: boolean) => {
+      const { error, spec, parts } = await executeCadScriptWithManifold(script(attached));
+      expect(error).toBeNull();
+      const world = resolveSpecWorldTransforms(
+        spec!,
+        new Map(parts.map(({ part, mesh }) => [part.id, mesh.localBounds])),
+      );
+      const place = (id: string, [x, y, z]: readonly number[]) => {
+        const m = id ? world.get(id)!.matrix : [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        return [0, 1, 2].map((row) => m[row]! * x! + m[row + 4]! * y! + m[row + 8]! * z!);
+      };
+      return spec!.parts.map(({ id, parentId = "", motion }) => {
+        const { matrix } = world.get(id)!;
+        const fromOrigin = (point: readonly number[]) =>
+          point.map((value, axis) => tidy(value + matrix[12 + axis]!));
+        return {
+          id,
+          matrix: Array.from(matrix, tidy),
+          axis: motion && place(parentId, motion.axis).map(tidy),
+          pivot: motion?.type === "hinge" && fromOrigin(place(parentId, motion.pivot)),
+          callout: motion?.calloutPoint && fromOrigin(place(id, motion.calloutPoint)),
+          origin: fromOrigin([0, 0, 0]),
+        };
+      });
+    };
+    const drawn = await build(false);
+    const attached = await build(true);
+    expect(attached).toEqual(drawn);
+    expect(drawn).toMatchObject([
+      { id: "stand", origin: [0, 5, 0] },
+      { id: "panel", origin: [0, 40, 5] },
+      { id: "dial", origin: [12, 44, 11], pivot: [12, 44, 11], axis: [0, 0, 1] },
+      { id: "lid", axis: [1, 0, 0], pivot: [0, 60, 0], callout: [0, 64, 18] },
+      { id: "fan", origin: [21, 30, 31] },
+    ]);
+  });
+
+  it("grows a build by adding to its script, up to cutting into a part made earlier", async () => {
+    const start = `
+      cad.describe({ title: "Radio", hardware: "4 M3 screws" });
+      const shell = cad.part({ id: "shell", solid: cad.block([0, 40], [0, 20], [0, 10]) });`;
+    const more = `
+      shell.solid = shell.solid.cut(cad.block([5, 15], [5, 15], [5, 10]));
+      cad.part({ id: "key", parentId: "shell", solid: cad.block([6, 14], [6, 14], [5, 12]), motion: { type: "press", axis: "-z", distance: 2 } });
+      cad.part({ id: "tray", solid: cad.block([0, 40], [0, 5], [12, 20]), motion: { type: "slide", axis: "z", distance: 9 } });
+      cad.describe({ steps: ["Press the key in.", { title: "Close it", partIds: ["shell"] }], notes: ["One.", "Two."] });`;
+    expect((await executeCadScriptWithManifold(start)).spec).toMatchObject({
+      title: "Radio",
+      parts: [{ id: "shell", position: [20, 10, 5] }],
+    });
+    const { spec, parts, ignored } = await executeCadScriptWithManifold(start + more);
+    expect(ignored).toEqual([]);
+    expect(parts.map(({ mesh }) => Math.round(mesh.volumeMm3))).toEqual([7_500, 448, 1_600]);
+    expect(spec).toMatchObject({
+      title: "Radio",
+      build: {
+        hardware: ["4 M3 screws"],
+        notes: "One.\nTwo.",
+        steps: [{ detail: "Press the key in." }, { title: "Close it", partIds: ["shell"] }],
+      },
+      parts: [
+        { id: "shell" },
+        { id: "key", motion: { type: "slide", axis: [0, 0, -1], springBack: true } },
+        { id: "tray", motion: { type: "slide", axis: [0, 0, 1], springBack: false } },
+      ],
+    });
+  });
+
+  it("tells an agent what in its script nothing reads", async () => {
+    const { ok, ignored } = await executeCadScriptWithManifold(`
+      cad.describe({ title: "Lamp", steps: [{ title: "Fit the arm", partIds: ["arms"] }] });
+      cad.part({ id: "base", colour: "#fff", solid: cad.block([0, 9], [0, 9], [0, 9], { fillet: 2 }) });
+      cad.part({ id: "arm", color: "teal", solid: cad.text3d("20 日"), motion: { type: "hinge", axis: "up", min: 0, max: 90 } });
+      cad.part({ id: "head", solid: cad.box([5, 5, 5]), motion: { type: "swivel", axis: "y", min: 0 } });
+      cad.part({ id: "screen", solid: cad.box([5, 5, 1]), display: { value: "Off", pages: [{ text: "On" }] } });
+      cad.part({ id: "key", solid: cad.box([5, 5, 5]), motion: { type: "press", triggers: ["screen", "head"].map((targetPartId) => ({ targetPartId, mode: "next" })) } });
+    `);
+    expect(ok).toBe(true);
+    expect(ignored).toEqual([
+      'cad.block has no option "fillet", so it was ignored. It has: corner, bevel, axis.',
+      'cad.text3d cannot draw "日", so it was left out of "20 日".',
+      'partIds has "arms", which is not a part: step 1.',
+      "colour does not exist, so it was ignored: base.",
+      'color must be a hex colour such as "#e9e2d3", so it was ignored: arm.',
+      'motion.axis must be "x", "y", "z", "-x", "-y", "-z" or [x, y, z], so it was ignored: arm.',
+      "motion.min does not exist, so it was ignored: arm, head.",
+      "motion.max does not exist, so it was ignored: arm.",
+      "motion.type must be one of slide, press, hinge, dial, spin, so it was ignored: head.",
+      "display.pages.text does not exist, so it was ignored: screen.",
+      '"next" does nothing to "head", which has no other display.pages: key.',
+      expect.stringContaining("Fields that exist there: id, name,"),
+      expect.stringContaining("Fields that exist there: type, axis, distance,"),
+      "Fields that exist there: title, value, subtitle, bars, accentColor.",
+    ]);
+  });
+
+  it("draws the symbols on buttons, narrow letters closer and several lines", async () => {
+    const { ignored, parts } = await executeCadScriptWithManifold(`
+      for (const text of ["1M5", "1.5", "1M5\\n1.5", "▶ ■ ● ⏸ ⏏ ⏻ ✓ • × ·"])
+        cad.part({ id: "text " + text, solid: cad.text3d(text) });
+    `);
+    expect(ignored).toEqual([]);
+    const [wide, narrow, both] = parts.map(({ mesh }) => mesh.localBounds.max);
+    expect(narrow![0] / wide![0]).toBeLessThan(0.8);
+    expect(both![0]).toBeCloseTo(wide![0]);
+    expect(both![1] / wide![1]).toBeGreaterThan(2);
+  });
+
+  it("draws solids where their coordinates say and keeps notches under a soft edge", async () => {
+    const outline = "[[0, 0], [40, 0], [40, 10], [10, 10], [10, 30], [0, 30]]";
+    const { error, parts } = await executeCadScriptWithManifold(`
+      const add = (id, solid) => cad.part({ id, solid, pos: [0, 0, 0] });
+      add("block", cad.block([10, 30], [0, 8], [-4, 6], { corner: 3, axis: "y", bevel: 1 }));
+      add("rod", cad.rod(2, [5, 5, 5], [5, 25, 5], { bore: 1 }));
+      add("front", cad.extrude(${outline}, [2, 8], { bevel: 1 }));
+      add("floor", cad.extrude(${outline}, [2, 8], { axis: "y", bevel: 1 }));
+      add("side", cad.extrude(${outline}, [2, 8], { axis: "x" }));
+      add("ring", cad.lathe([[8, 1], [10, 1], [10, 4], [8, 4]]));
+      add("grille", cad.hexGrille(40, 30, 2, 2, 1));
+      add("sketch", cad.sketch(0, 0).lineTo(40, 0).lineTo(40, 10).lineTo(10, 10).lineTo(10, 30).lineTo(0, 30).close().extrude(6, { bevel: 1 }));
+    `);
+    expect(error).toBeNull();
+    const boundsOf = Object.fromEntries(
+      parts.map(({ part, mesh: { localBounds } }) => [
+        part.id,
+        [localBounds.min, localBounds.max].map((corner) =>
+          corner.map((value) => Math.round(value * 10) / 10 + 0),
+        ),
+      ]),
+    );
+    expect(boundsOf).toMatchObject({
+      block: [
+        [10, 0, -4],
+        [30, 8, 6],
+      ],
+      rod: [
+        [3, 5, 3],
+        [7, 25, 7],
+      ],
+      front: [
+        [0, 0, 2],
+        [40, 30, 8],
+      ],
+      floor: [
+        [0, 2, 0],
+        [40, 8, 30],
+      ],
+      side: [
+        [2, 0, 0],
+        [8, 30, 40],
+      ],
+      ring: [
+        [-10, 1, -10],
+        [10, 4, 10],
+      ],
+      grille: [
+        [-17.5, -12.9, -1],
+        [17.5, 12.9, 1],
+      ],
+    });
+    const volumeOf = new Map(parts.map(({ part, mesh }) => [part.id, mesh.volumeMm3]));
+    expect(volumeOf.get("side")).toBeCloseTo(3_600);
+    for (const id of ["front", "floor", "sketch"]) {
+      expect(volumeOf.get(id)).toBeGreaterThan(3_600 * 0.95);
+      expect(volumeOf.get(id)).toBeLessThan(3_600);
+    }
+    expect(volumeOf.get("ring")! / (Math.PI * (100 - 64) * 3)).toBeCloseTo(1, 2);
   });
 
   it("extracts both t3-3d and t3-cad revisions in document order", () => {
@@ -375,6 +560,22 @@ describe("build3dManifold WASM CAD kernel", () => {
       "const a = cad.box([1, 1, 1]);\na.explode();",
       "not a function (line 2: a.explode();)",
     ],
+    [
+      "a misspelled size, naming its line",
+      "const size = { width: 4 };\ncad.box([size.widht * 2, 1, 1]);",
+      "box was given NaN: something it uses is undefined or misspelled. (line 2:",
+    ],
+    [
+      "sizes where a block takes ranges",
+      "cad.block(40, 10, 10);",
+      "cad.block needs [x0, x1], [y0, y1], [z0, z1].",
+    ],
+    [
+      "a return after its parts",
+      `cad.part({ id: "a", solid: cad.box([1, 1, 1]) }); return {};`,
+      "Delete the return.",
+    ],
+    ["a part without a solid", `cad.part({ id: "a" });`, "cad.part needs a solid made with cad.*."],
   ])("stops a script with %s and runs the next one", async (_problem, script, message) => {
     expect((await executeCadScriptWithManifold(script)).error).toContain(message);
 

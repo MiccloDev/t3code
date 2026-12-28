@@ -34,6 +34,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { Build3DControlBar, Build3DControlRow } from "./Build3DControlBar";
 import type { OverhangSummary, PartStressSummary, StressLoadDirection } from "./build3dGeometry";
+import { motionValueOf, springsBack, type Build3DMotionState } from "./build3dMotion";
 import type { Build3DTryScene } from "./build3dScenes";
 import type { Build3DSpec } from "./build3dSchema";
 import type { Build3DAnalysisMode } from "./Build3DViewport";
@@ -91,7 +92,7 @@ export interface Build3DTryControlsProps {
   readonly onTogglePathTrace: () => void;
   readonly movedPartId: string | null;
   readonly motionReadoutRef: RefObject<HTMLSpanElement | null>;
-  readonly motionValues: Readonly<Record<string, number>>;
+  readonly motionValues: Build3DMotionState["values"];
   readonly onSetMotionValue: (partId: string, value: number) => void;
   readonly onTriggerPartMotion: (partId: string) => void;
   readonly analysisMode: Build3DAnalysisMode;
@@ -248,15 +249,15 @@ export function Build3DTryControls({ motionReadoutRef, ...props }: Build3DTryCon
       {showControls ? (
         <Build3DControlRow>
           {movingParts.map((part) =>
-            part.motion?.type === "hinge" ? (
+            part.motion?.type !== "spin" && !springsBack(part) ? (
               <label key={part.id} className="inline-flex items-center gap-1.5 text-foreground">
-                <span>{part.motion.label ?? part.name}</span>
+                <span>{part.motion?.label ?? part.name}</span>
                 <input
                   type="range"
                   min={0}
                   max={1}
                   step={0.02}
-                  value={props.motionValues[part.id] ?? 0}
+                  value={motionValueOf(part, props.motionValues)}
                   onChange={(event) => props.onSetMotionValue(part.id, Number(event.target.value))}
                   className="w-20 accent-primary"
                 />

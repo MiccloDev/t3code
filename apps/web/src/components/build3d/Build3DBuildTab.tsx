@@ -15,6 +15,7 @@ import { Build3DControlBar, Build3DControlRow } from "./Build3DControlBar";
 import { Build3DDownloadMenu } from "./Build3DDownloadMenu";
 import { drawnPartVolumeMm3, type OverhangSummary } from "./build3dGeometry";
 import { computeSpecMetrics } from "./build3dMetrics";
+import { UNTOUCHED } from "./build3dMotion";
 import { Build3DPartsList } from "./Build3DPartsList";
 import { Build3DPlateOptions, LAYER_MM } from "./Build3DPlateOptions";
 import {
@@ -155,7 +156,7 @@ export function Build3DBuildTab(props: Build3DBuildTabProps) {
             stressPartId={null}
             stressLoadNewtons={40}
             stressDirection="down"
-            motionValues={{}}
+            motion={UNTOUCHED}
             playingMotion={false}
             measurement={null}
             changePin={null}

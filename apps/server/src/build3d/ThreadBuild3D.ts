@@ -18,10 +18,17 @@ import { applyBuild3DEdits, type Build3DEdit, type Build3DEditError } from "./bu
 
 const MAX_DRAFTS = 20;
 const TIMELINE_PAGE_SIZE = 50;
+/** A script that returns its parts instead has ended before anything put after it would run. */
+const MAKES_PARTS_AS_IT_RUNS = /\bcad\.(part|describe)\(/;
 
 export type Build3DChange =
   | { readonly type: "replace"; readonly source: Build3DSourceText }
-  | { readonly type: "edit"; readonly edits: ReadonlyArray<Build3DEdit> }
+  | {
+      readonly type: "edit";
+      readonly edits: ReadonlyArray<Build3DEdit>;
+      /** Statements to put after the edited script. */
+      readonly add?: string | undefined;
+    }
   | { readonly type: "read" };
 
 export class Build3DNotStartedError extends Schema.TaggedError<Build3DNotStartedError>()(
@@ -30,6 +37,15 @@ export class Build3DNotStartedError extends Schema.TaggedError<Build3DNotStarted
 ) {
   override get message(): string {
     return "This thread has no 3D build yet. Pass its whole source in cadScript.";
+  }
+}
+
+export class Build3DCannotGrowError extends Schema.TaggedError<Build3DCannotGrowError>()(
+  "Build3DCannotGrowError",
+  {},
+) {
+  override get message(): string {
+    return "`add` only works on a script that makes its parts with cad.part: nothing after this one's return would run. Change it with `edits`.";
   }
 }
 
@@ -51,6 +67,7 @@ export class ThreadBuild3D extends Context.Service<
     }) => Effect.Effect<
       ThreadBuild3DResult,
       | Build3DNotStartedError
+      | Build3DCannotGrowError
       | Build3DEditError
       | Build3DPreview.Build3DPreviewError
       | OrchestratorV2Error
@@ -129,7 +146,11 @@ const make = Effect.gen(function* () {
         source = change.source;
       } else {
         const current = yield* readCurrent;
-        const text = yield* Effect.fromResult(applyBuild3DEdits(current.text, change.edits));
+        let text = yield* Effect.fromResult(applyBuild3DEdits(current.text, change.edits));
+        if (change.add !== undefined) {
+          if (!MAKES_PARTS_AS_IT_RUNS.test(text)) return yield* new Build3DCannotGrowError();
+          text = `${text.trimEnd()}\n\n${change.add.trim()}`;
+        }
         source = { ...current, text };
       }
 

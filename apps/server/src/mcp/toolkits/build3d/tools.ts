@@ -13,7 +13,7 @@ const WholeSource = Schema.String.check(Schema.isMinLength(2), Schema.isMaxLengt
 // It affects only the caller's thread, so read-only sandboxes and plan mode may use it.
 export const Build3DPreviewTool = Tool.make("build3d_preview", {
   description:
-    "Build or change this thread's 3D Build. The user sees each build that compiles at once in the 3D Build panel, so your reply never repeats its source. Pass `cadScript` for a new build. To change the current build, pass `edits` with only the text that changes. Returns the checks (watertight solids, collisions, clearances under 0.14mm that fuse, mass and tip-over, thin walls, hinges, floor contact) and a PNG of the exact meshes: isometric, front, section A-A cutaway and top. A source that does not compile is kept for you to fix with `edits`; the user does not see it. Call it without a source or edits to read the current source.",
+    "Build or change this thread's 3D Build. The user sees each build that compiles at once in the 3D Build panel, so your reply never repeats its source. Start a new build with a short `cadScript`, then grow it with `add` and change it with `edits`, sending only what is new. Returns the checks (watertight solids, collisions, clearances under 0.14mm that fuse, mass and tip-over, thin walls, hinges, floor contact, fields nothing reads) and a picture of the exact meshes: from the front right, the front, the back, and cut open. A source that does not compile is kept for you to fix with `edits`; the user does not see it. Call it without arguments to read the current source.",
   parameters: Schema.Struct({
     edits: Schema.optional(
       Schema.Array(
@@ -28,6 +28,12 @@ export const Build3DPreviewTool = Tool.make("build3d_preview", {
         }),
       ).annotate({
         description: "Changes to the current source, applied in order. If one fails, none is.",
+      }),
+    ),
+    add: Schema.optional(
+      Schema.String.check(Schema.isMaxLength(256_000)).annotate({
+        description:
+          "Statements to run after the current script, such as more cad.part calls. They can use its variables. Applied after `edits`.",
       }),
     ),
     cadScript: Schema.optional(
