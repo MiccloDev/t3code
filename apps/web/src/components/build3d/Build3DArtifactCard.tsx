@@ -8,13 +8,19 @@ import {
   ExternalLinkIcon,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import { computeSpecMetrics } from "./build3dGeometry";
+import { computeSpecMetrics } from "./build3dMetrics";
 import {
   extractCadScriptMetadata,
-  parseBuild3DSpec,
   parsePartialBuild3DSpec,
   validateBuild3DSpec,
 } from "./build3dSchema";
+import { startBuild3DEngine } from "./build3dWorkerClient";
+
+/** The workspace takes longer to load than to click on, so loading starts as the pointer arrives. */
+function prepareWorkspace(): void {
+  startBuild3DEngine();
+  import("./Build3DPanel").catch(() => undefined);
+}
 
 export function Build3DArtifactCard(props: {
   readonly code: string;
@@ -27,11 +33,7 @@ export function Build3DArtifactCard(props: {
   const [showSource, setShowSource] = useState(false);
   const isCad = props.language === "t3-cad";
   const cadMeta = isCad ? extractCadScriptMetadata(props.code) : null;
-  const spec = isCad
-    ? null
-    : props.isStreaming
-      ? parsePartialBuild3DSpec(props.code)
-      : parseBuild3DSpec(props.code);
+  const spec = isCad ? null : parsePartialBuild3DSpec(props.code);
   const metrics = spec ? computeSpecMetrics(spec) : null;
   const validation = spec && !props.isStreaming ? validateBuild3DSpec(spec) : null;
   const issueCount = validation ? validation.diagnostics.length : 0;
@@ -41,6 +43,8 @@ export function Build3DArtifactCard(props: {
       <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
         <button
           type="button"
+          onPointerEnter={prepareWorkspace}
+          onFocus={prepareWorkspace}
           onClick={props.onOpenWorkspace}
           className="flex min-w-0 flex-1 items-center gap-3 text-left"
         >
@@ -98,6 +102,8 @@ export function Build3DArtifactCard(props: {
           {props.onOpenWorkspace ? (
             <button
               type="button"
+              onPointerEnter={prepareWorkspace}
+              onFocus={prepareWorkspace}
               onClick={props.onOpenWorkspace}
               className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90"
             >

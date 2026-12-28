@@ -1,23 +1,20 @@
-import { generateBuild3DBlueprintSvg } from "@t3tools/shared/build3dAnalysis";
-import { part, plural, useGT } from "gt-react";
+import type {
+  Build3DChecks,
+  Build3DSource,
+  CompiledBuild3DModel,
+} from "@t3tools/shared/build3dAssembly";
+import { useGT } from "gt-react";
 import {
-  ActivityIcon,
   AlertTriangleIcon,
   ApertureIcon,
   BoxIcon,
   CameraIcon,
   CheckCircle2Icon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
   Code2Icon,
   CrosshairIcon,
-  DownloadIcon,
   EyeIcon,
   EyeOffIcon,
-  FileTextIcon,
-  FlameIcon,
   FlaskConicalIcon,
-  GaugeIcon,
   GitCompareIcon,
   Grid3x3Icon,
   LayersIcon,
@@ -25,65 +22,49 @@ import {
   MessageSquarePlusIcon,
   MousePointer2Icon,
   MoveIcon,
-  PauseIcon,
   PencilIcon,
-  PlayIcon,
   Redo2Icon,
   RefreshCwIcon,
   Rotate3dIcon,
   RotateCcwIcon,
   RulerIcon,
   ScissorsIcon,
+  ScanSearchIcon,
   SendIcon,
   SlidersHorizontalIcon,
-  TagIcon,
   Undo2Icon,
-  Volume2Icon,
-  VolumeXIcon,
   WrenchIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
 import { playMechanicalSound } from "./build3dAudio";
+import { downloadBlob } from "./build3dExporters";
 import {
-  downloadBlob,
-  exportBuild3DBlueprintSVG,
-  exportBuild3DTo3MF,
-  exportBuild3DToAnalyticSTEPAsync,
-  exportBuild3DToBuild123dPython,
-  exportBuild3DToDXF,
-  exportBuild3DToGcodeAsync,
-  exportBuild3DToGLB,
-  exportBuild3DToSTL,
-  exportPrintablePartsZip,
-  exportSinglePartToSTL,
-} from "./build3dExporters";
-import {
-  compileBuild3DAssemblyAsync,
-  computeSpecMetrics,
-  layoutPrintPlates,
-  type CompiledAssemblyBundle,
+  checkBuild3DModelAsync,
+  compileBuild3DModelAsync,
   type OverhangSummary,
   type PartStressSummary,
   type StressLoadDirection,
-  type WallThicknessSummary,
 } from "./build3dGeometry";
 import type { Build3DStudioPreset } from "./build3dMaterials";
 import type { Build3DTryScene } from "./build3dScenes";
 import {
   diffBuild3DSpecs,
   inferPartFabrication,
-  SAMPLE_CASSETTE_PLAYER_SPEC,
   validateBuild3DSpec,
   type Build3DMaterialKind,
   type Build3DPartFabrication,
   type Build3DRevision,
   type Build3DSpec,
 } from "./build3dSchema";
+import { Build3DBuildTab, DEFAULT_BUILD_OPTIONS } from "./Build3DBuildTab";
+import { Build3DTryControls } from "./Build3DTryControls";
+import { startBuild3DEngine } from "./build3dWorkerClient";
 import { SAMPLE_BREP_ENCLOSURE_SCRIPT } from "./sampleBrepEnclosure";
 import { SAMPLE_CAD_FIELD_RADIO_SCRIPT } from "./sampleCadFieldRadio";
+import { SAMPLE_CASSETTE_PLAYER_SPEC } from "./sampleCassettePlayer";
 import {
   Build3DViewport,
   type Build3DAnalysisMode,
@@ -95,15 +76,9 @@ import {
   type Build3DToolMode,
   type Build3DViewportHandle,
 } from "./Build3DViewport";
+import type { WallThicknessSummary } from "./build3dWallThickness";
 
 type Build3DTab = "editor" | "try" | "build";
-type BuildViewMode = "trays" | "plate" | "assembly" | "drawing";
-
-interface PrinterProfile {
-  readonly id: string;
-  readonly name: string;
-  readonly bedMm: readonly [number, number, number];
-}
 
 interface PartOverride {
   readonly size?: readonly [number, number, number] | undefined;
@@ -114,13 +89,44 @@ interface PartOverride {
   readonly fabrication?: Build3DPartFabrication | undefined;
 }
 
-const PRINTER_PROFILES: ReadonlyArray<PrinterProfile> = [
-  { id: "bambu-a1-mini", name: "Bambu Lab A1 Mini", bedMm: [180, 180, 180] },
-  { id: "bambu-a1", name: "Bambu Lab A1 / P1S / X1C", bedMm: [256, 256, 256] },
-  { id: "prusa-mk4", name: "Prusa MK4 / MK4S", bedMm: [250, 210, 220] },
-  { id: "prusa-mini", name: "Prusa MINI+", bedMm: [180, 180, 180] },
-  { id: "ender-3", name: "Creality Ender 3", bedMm: [220, 220, 250] },
-];
+/** Slider and code changes, which belong to the build version they were made on. */
+interface CadEdits {
+  readonly buildKey: string;
+  readonly params: Readonly<Record<string, number>>;
+  readonly script: string | null;
+  /** Code typed in the editor that has not been run. */
+  readonly draft: string | null;
+}
+
+interface CompiledState {
+  readonly buildKey: string;
+  readonly sourceKey: string;
+  readonly requestId: number;
+  readonly error: string | null;
+  /** The version's newest build that worked, shown while a change to it compiles or fails. */
+  readonly working: {
+    readonly source: Build3DSource;
+    readonly model: CompiledBuild3DModel;
+  } | null;
+}
+
+/** Stands behind the wait for a first model, so that common materials are ready when it arrives. */
+const STAND_IN_SPEC: Build3DSpec = {
+  title: "stand-in",
+  units: "mm",
+  fabrication: "3d-print",
+  parts: (["pla", "matte", "metal", "rubber"] as const).map((material, index) => ({
+    id: material,
+    name: material,
+    shape: "box",
+    size: [20, 20, 20],
+    position: [index * 30, 10, 0],
+    color: "#808080",
+    material,
+  })),
+};
+
+const NO_CAD_EDITS: CadEdits = { buildKey: "", params: {}, script: null, draft: null };
 
 const MATERIAL_OPTIONS: ReadonlyArray<Build3DMaterialKind> = [
   "pla",
@@ -221,10 +227,12 @@ export function Build3DPanel(props: Build3DPanelProps) {
   const [sampleKind, setSampleKind] = useState<"none" | "cassette" | "cad-radio" | "brep-dac">(
     "none",
   );
-  const [compiledState, setCompiledState] = useState<{
-    readonly sourceKey: string;
-    readonly bundle: CompiledAssemblyBundle;
+  const [compiledState, setCompiledState] = useState<CompiledState | null>(null);
+  const [checkedModel, setCheckedModel] = useState<{
+    readonly model: CompiledBuild3DModel;
+    readonly checks: Build3DChecks;
   } | null>(null);
+  const lastCompileRequestIdRef = useRef(0);
 
   // Editor state
   const [studioPreset, setStudioPreset] = useState<Build3DStudioPreset>("studio");
@@ -241,9 +249,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
   const [partsDrawerOpen, setPartsDrawerOpen] = useState(false);
   const [customizeDrawerOpen, setCustomizeDrawerOpen] = useState(false);
   const [codeDrawerOpen, setCodeDrawerOpen] = useState(false);
-  const [cadParamOverrides, setCadParamOverrides] = useState<Readonly<Record<string, number>>>({});
-  const [customCadScript, setCustomCadScript] = useState<string | null>(null);
-  const [codeDraft, setCodeDraft] = useState("");
+  const [storedCadEdits, setStoredCadEdits] = useState(NO_CAD_EDITS);
   const [dfmDrawerOpen, setDfmDrawerOpen] = useState(false);
   const [comparePrevious, setComparePrevious] = useState(false);
   const [wireframe, setWireframe] = useState(false);
@@ -286,13 +292,15 @@ export function Build3DPanel(props: Build3DPanelProps) {
     overridesByKey[storageKey] ?? readStoredOverrides(storageKey);
 
   // Try-it state
-  const [tryScene, setTryScene] = useState<Build3DTryScene>("studio");
+  const [tryScene, setTryScene] = useState<Build3DTryScene>("desk");
   const [soundEnabled, setSoundEnabled] = useState(false);
   const lastDetentSoundMsRef = useRef(0);
   const [motionValues, setMotionValues] = useState<Readonly<Record<string, number>>>({});
   const [spinningPartIds, setSpinningPartIds] = useState<ReadonlySet<string>>(new Set());
   const [poweredOffPartIds, setPoweredOffPartIds] = useState<ReadonlySet<string>>(new Set());
   const [playingMotion, setPlayingMotion] = useState(false);
+  const [movedPartId, setMovedPartId] = useState<string | null>(null);
+  const motionReadoutRef = useRef<HTMLSpanElement | null>(null);
   const [showAllCallouts, setShowAllCallouts] = useState(false);
   const [analysisMode, setAnalysisMode] = useState<Build3DAnalysisMode>("none");
   const [stressPartId, setStressPartId] = useState<string | null>(null);
@@ -302,19 +310,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
   const [overhangSummary, setOverhangSummary] = useState<OverhangSummary | null>(null);
   const [thicknessSummary, setThicknessSummary] = useState<WallThicknessSummary | null>(null);
 
-  // Build-it state
-  const [buildViewMode, setBuildViewMode] = useState<BuildViewMode>("trays");
-  const [printerId, setPrinterId] = useState("bambu-a1");
-  const [groupPlateByColor, setGroupPlateByColor] = useState(false);
-  const [autoOrientPlate, setAutoOrientPlate] = useState(true);
-  const [plateOverhangOverlay, setPlateOverhangOverlay] = useState(false);
-  const [plateLayerEnabled, setPlateLayerEnabled] = useState(false);
-  const [plateLayerHeightMm, setPlateLayerHeightMm] = useState(6.0);
-  const [playPlatePrint, setPlayPlatePrint] = useState(false);
-  const [plateOverhangSummary, setPlateOverhangSummary] = useState<OverhangSummary | null>(null);
-  const [activePlateIndex, setActivePlateIndex] = useState(0);
-  const [assemblyStepIndex, setAssemblyStepIndex] = useState(0);
-  const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [buildOptions, setBuildOptions] = useState(DEFAULT_BUILD_OPTIONS);
 
   const [cameraPresetRequest, setCameraPresetRequest] = useState<{
     readonly id: number;
@@ -333,8 +329,6 @@ export function Build3DPanel(props: Build3DPanelProps) {
         ? SAMPLE_BREP_ENCLOSURE_SCRIPT
         : null;
 
-  const activeCadScript = customCadScript ?? baseCadScript;
-
   const activeJsonSpec = activeRevision
     ? activeRevision.kind === "cad"
       ? null
@@ -343,61 +337,94 @@ export function Build3DPanel(props: Build3DPanelProps) {
       ? SAMPLE_CASSETTE_PLAYER_SPEC
       : null;
 
-  const paramOverrideKey = JSON.stringify(cadParamOverrides);
-  const compileSourceKey = activeCadScript
-    ? `cad:${activeRevision?.version ?? "sample"}:${activeRevision?.isStreaming ? "stream" : "done"}:${paramOverrideKey}:${activeCadScript}`
-    : activeJsonSpec
-      ? `json:${activeRevision?.version ?? "sample"}:${activeRevision?.isStreaming ? "stream" : "done"}:${activeJsonSpec.title}:${activeJsonSpec.parts.length}`
-      : "";
+  const isScriptUnfinished = baseCadScript !== null && activeRevision?.isStreaming === true;
+  const version = activeRevision?.version ?? "sample";
+  // A JSON build is shown while the agent writes it, so its version is one build however far it is.
+  const buildKey =
+    baseCadScript !== null
+      ? `cad:${version}:${isScriptUnfinished ? "stream" : "done"}:${baseCadScript}`
+      : activeJsonSpec
+        ? `json:${version}`
+        : "";
+  const cadEdits = storedCadEdits.buildKey === buildKey ? storedCadEdits : NO_CAD_EDITS;
+  const editCad = (change: Partial<Omit<CadEdits, "buildKey">>) =>
+    setStoredCadEdits({ ...cadEdits, ...change, buildKey });
+  const activeCadScript = cadEdits.script ?? baseCadScript;
+  const activeSource: Build3DSource | null =
+    activeCadScript !== null
+      ? { kind: "cad", cadScript: activeCadScript, paramOverrides: cadEdits.params }
+      : activeJsonSpec && { kind: "json", spec: activeJsonSpec };
+  // Every chat update parses the builds into new objects, so only their content tells them apart.
+  const sourceKey = JSON.stringify(activeSource);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- compiles active t3-cad script or t3-3d spec asynchronously via Manifold-3D WASM
-  useEffect(() => {
-    if (!compileSourceKey) return;
-    if (activeCadScript && activeRevision?.isStreaming) return;
-    let cancelled = false;
-    void compileBuild3DAssemblyAsync(
-      activeCadScript
-        ? {
-            kind: "cad",
-            cadScript: activeCadScript,
-            paramOverrides: cadParamOverrides,
-          }
-        : { kind: "json", spec: activeJsonSpec ?? undefined },
-    ).then((bundle) => {
-      if (!cancelled) {
-        setCompiledState({ sourceKey: compileSourceKey, bundle });
-      }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- builds the active source in a worker; a layout effect, so the engine is at work before the view's own start blocks the page
+  useLayoutEffect(() => {
+    if (isScriptUnfinished) {
+      startBuild3DEngine();
+      return;
+    }
+    const source = JSON.parse(sourceKey) as Build3DSource | null;
+    if (!source) return;
+    const requestId = (lastCompileRequestIdRef.current += 1);
+    const superseded = new AbortController();
+    void compileBuild3DModelAsync(source, superseded.signal).then((model) => {
+      // A build that worked is shown even when a newer one is on its way, so the model follows a
+      // slider while it is dragged.
+      if (superseded.signal.aborted && !model.ok) return;
+      setCompiledState((prev) =>
+        prev && prev.requestId > requestId
+          ? prev
+          : {
+              buildKey,
+              sourceKey,
+              requestId,
+              error: model.ok ? null : model.error,
+              working: model.ok
+                ? { source, model }
+                : prev?.buildKey === buildKey
+                  ? prev.working
+                  : null,
+            },
+      );
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    compileSourceKey,
-    activeCadScript,
-    activeJsonSpec,
-    activeRevision?.isStreaming,
-    cadParamOverrides,
-  ]);
+    return () => superseded.abort();
+  }, [buildKey, sourceKey, isScriptUnfinished]);
 
-  const activeCompiledBundle =
-    compiledState && compiledState.sourceKey === compileSourceKey ? compiledState.bundle : null;
+  const compiled = compiledState?.buildKey === buildKey ? compiledState : null;
+  const isCompiled = compiled?.sourceKey === sourceKey;
+  // Whatever was open stays up until the JSON build that replaces it is ready.
+  const shownBuild = (compiled ?? (activeJsonSpec ? compiledState : null))?.working ?? null;
+  const shownModel = shownBuild?.model ?? null;
+  const checks = checkedModel?.model === shownModel ? (checkedModel?.checks ?? null) : null;
+  // Beside a working build the reason stays up until a change builds, so nothing jumps mid-drag.
+  const compileError = compiled && (isCompiled || shownBuild) ? compiled.error : null;
 
-  const baseSpec: Build3DSpec | null = activeCadScript
-    ? (activeCompiledBundle?.spec ?? null)
-    : activeJsonSpec;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- checks the shown model in the build worker
+  useEffect(() => {
+    if (!shownModel || !isCompiled) return;
+    const superseded = new AbortController();
+    void checkBuild3DModelAsync(shownModel, superseded.signal).then((result) => {
+      if (result) setCheckedModel({ model: shownModel, checks: result });
+    });
+    return () => superseded.abort();
+  }, [shownModel, isCompiled]);
+
+  // A JSON build the engine refuses can still be drawn from its description.
+  const baseSpec: Build3DSpec | null =
+    shownModel?.spec ?? (compiled?.error ? activeJsonSpec : null);
 
   const hasPartOverrides = Object.keys(partOverrides).length > 0;
 
   // Keep Manifold compiled meshes for every part whose size override did not alter local geometry.
   const effectiveCompiledMeshes =
-    activeCompiledBundle?.ok && activeCompiledBundle.meshesByPartId.size > 0
+    shownModel && shownModel.meshesByPartId.size > 0
       ? hasPartOverrides
         ? new Map(
-            Array.from(activeCompiledBundle.meshesByPartId.entries()).filter(
+            Array.from(shownModel.meshesByPartId.entries()).filter(
               ([partId]) => partOverrides[partId]?.size === undefined,
             ),
           )
-        : activeCompiledBundle.meshesByPartId
+        : shownModel.meshesByPartId
       : null;
 
   const spec: Build3DSpec | null =
@@ -480,9 +507,6 @@ export function Build3DPanel(props: Build3DPanelProps) {
     if (tab !== "try") {
       setPlayingMotion(false);
       setSpinningPartIds(new Set());
-    }
-    if (tab !== "build") {
-      setPlayPlatePrint(false);
     }
   };
 
@@ -640,6 +664,16 @@ export function Build3DPanel(props: Build3DPanelProps) {
     }
   };
 
+  // The readout follows the part a person moves, not the ones its triggers move along.
+  const movePart = (partId: string, value: number) => {
+    setMovedPartId(partId);
+    setMotionValue(partId, value);
+  };
+  const operatePart = (partId: string) => {
+    setMovedPartId(partId);
+    triggerPartMotion(partId);
+  };
+
   const captureStudioRender = async () => {
     if (!spec || !viewportHandleRef.current) return;
     const blob = await viewportHandleRef.current.capturePngBlob({ studioClean: true });
@@ -683,156 +717,163 @@ export function Build3DPanel(props: Build3DPanelProps) {
     props.onRequestPartChange(`Update the 3D build spec with my manual adjustments:${note}`, null);
   };
 
-  const runExport = async (
-    format:
-      | "stl"
-      | "plate-stl"
-      | "plate-3mf"
-      | "gcode"
-      | "stl-zip"
-      | "3mf"
-      | "step"
-      | "blueprint"
-      | "glb"
-      | "dxf"
-      | "py",
-    partId?: string,
-  ) => {
-    if (!spec) return;
-    const printer = PRINTER_PROFILES.find((item) => item.id === printerId) ?? PRINTER_PROFILES[1]!;
-    const plateResult = layoutPrintPlates(spec, printer.bedMm, {
-      groupByColor: groupPlateByColor,
-      compiledMeshes: effectiveCompiledMeshes,
-      autoOrient: autoOrientPlate,
-    });
-    const currentPlate =
-      plateResult.plates[Math.min(activePlateIndex, plateResult.plates.length - 1)];
+  const versionPicker =
+    props.revisions.length > 0 ? (
+      <div className="flex items-center gap-0.5 rounded-md border border-border bg-muted p-0.5">
+        {props.revisions.map((rev, idx) => {
+          const isCurrent = activeRevision?.version === rev.version;
+          return (
+            <button
+              key={rev.version}
+              type="button"
+              onClick={() => {
+                // Picking the newest version goes back to following the agent's next one.
+                setSelectedRevisionIndex(idx === latestRevisionIndex ? null : idx);
+                setComparePrevious(false);
+              }}
+              className={cn(
+                "rounded px-1.5 py-0.5 text-2xs font-medium",
+                isCurrent
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {`v${rev.version}`}
+            </button>
+          );
+        })}
+      </div>
+    ) : null;
 
-    setExportStatus(gt`Exporting ${{ format: format.toUpperCase() }}...`);
-    if (format === "step") {
-      setExportStatus(gt`Building Analytic NURBS STEP (OpenCASCADE)...`);
-      const result = await exportBuild3DToAnalyticSTEPAsync(spec, {
-        cadScript: activeCadScript ?? undefined,
-        paramOverrides: cadParamOverrides,
-        compiledMeshes: effectiveCompiledMeshes,
-      });
-      downloadBlob(result.blob, result.filename);
-      setExportStatus(
-        result.analytic
-          ? gt`Saved ${{ filename: result.filename }} (Analytic NURBS B-Rep)`
-          : gt`Saved ${{ filename: result.filename }}`,
-      );
-      return;
-    }
-    if (format === "gcode" && currentPlate && effectiveCompiledMeshes) {
-      setExportStatus(gt`Slicing Manifold toolpaths to G-Code...`);
-      const result = await exportBuild3DToGcodeAsync(
-        currentPlate.spec,
-        effectiveCompiledMeshes,
-        printer.bedMm,
-      );
-      downloadBlob(result.blob, result.filename);
-      setExportStatus(
-        gt`Saved ${{ filename: result.filename }} (${{ layers: result.meta.layerCount }} layers · ${{ meters: result.meta.filamentMeters }}m · ~${{ mins: result.meta.estimatedMinutes }}m)`,
-      );
-      return;
-    }
-    if (format === "blueprint" && effectiveCompiledMeshes) {
-      const result = exportBuild3DBlueprintSVG(
-        spec,
-        effectiveCompiledMeshes,
-        activeCompiledBundle?.massProperties ?? null,
-      );
-      downloadBlob(result.blob, result.filename);
-      setExportStatus(gt`Saved ${{ filename: result.filename }}`);
-      return;
-    }
-    if (format === "stl" && partId) {
-      const result = exportSinglePartToSTL(spec, partId, effectiveCompiledMeshes);
-      if (result) {
-        downloadBlob(result.blob, result.filename);
-        setExportStatus(gt`Saved ${{ filename: result.filename }}`);
+  const isChecking = shownModel !== null && !checks && !hasPartOverrides;
+  const exactValidation = hasPartOverrides ? null : (checks?.validation ?? null);
+  const exactOverlaps = isChecking ? [] : (exactValidation?.overlaps ?? null);
+  const massProperties = shownModel?.massProperties ?? null;
+  const clearanceReport = checks?.clearanceReport ?? null;
+
+  const viewport = (
+    <Build3DViewport
+      key="viewport"
+      spec={spec ?? STAND_IN_SPEC}
+      compiledMeshes={effectiveCompiledMeshes}
+      exactOverlaps={exactOverlaps}
+      massProperties={massProperties}
+      clearanceReport={clearanceReport}
+      compareSpec={comparePrevious && previousRevision ? previousRevision.spec : null}
+      mode={activeTab === "try" ? "try" : "editor"}
+      studioPreset={studioPreset}
+      pathTrace={pathTrace}
+      onPathTraceSamples={(n, max) => {
+        setPathTraceSamples((prev) => (prev === n ? prev : n));
+        setPathTraceMaxSamples((prev) => (prev === max ? prev : max));
+      }}
+      turntable={turntable}
+      showCenterOfMass={showCenterOfMass}
+      poweredOffPartIds={poweredOffPartIds}
+      tryScene={tryScene}
+      toolMode={toolMode}
+      gizmoMode={activeTab === "editor" ? gizmoMode : "none"}
+      selectedPartId={selectedPartId}
+      highlightedPartIds={highlightedPartIds}
+      hiddenPartIds={hiddenPartIds}
+      wireframe={activeTab === "editor" && wireframe}
+      xray={activeTab === "editor" && xray}
+      explodeAmount={activeTab === "editor" ? explodeAmount : 0}
+      sectionAxis={sectionAxis}
+      sectionPosition={sectionPosition}
+      showCollisions={activeTab === "editor" && dfmDrawerOpen}
+      analysisMode={activeTab === "try" ? analysisMode : "none"}
+      stressOverlay={activeTab === "try" && analysisMode === "stress"}
+      stressPartId={stressPartId}
+      stressLoadNewtons={stressLoadNewtons}
+      stressDirection={stressDirection}
+      motionValues={motionValues}
+      spinningPartIds={spinningPartIds}
+      playingMotion={activeTab === "try" && playingMotion}
+      showAllCallouts={showAllCallouts}
+      movedPartId={movedPartId}
+      motionReadoutRef={motionReadoutRef}
+      measurement={activeTab === "editor" ? measurement : null}
+      changePin={activeTab === "editor" ? changePin : null}
+      cameraPresetRequest={cameraPresetRequest}
+      viewportHandleRef={viewportHandleRef}
+      onSelectPart={(id) => {
+        setSelectedPartId(id);
+        if (highlightedPartIds.size > 0) setHighlightedPartIds(new Set());
+      }}
+      onTransformPart={handleTransformPart}
+      onSetMotionValue={movePart}
+      onTriggerPartMotion={operatePart}
+      onMeasurementChange={setMeasurement}
+      onChangePin={setChangePin}
+      onStressSummary={(next) =>
+        setStressSummary((prev) =>
+          prev?.maxStressMpa === next?.maxStressMpa &&
+          prev?.maxDeflectionMm === next?.maxDeflectionMm &&
+          prev?.safetyFactor === next?.safetyFactor
+            ? prev
+            : next,
+        )
       }
-      return;
-    }
-    if (format === "plate-stl" && currentPlate) {
-      const result = exportBuild3DToSTL(currentPlate.spec, {
-        filenameSuffix: `plate-${currentPlate.index + 1}`,
-        compiledMeshes: effectiveCompiledMeshes,
-      });
-      downloadBlob(result.blob, result.filename);
-      setExportStatus(gt`Saved ${{ filename: result.filename }}`);
-      return;
-    }
-    if (format === "plate-3mf" && currentPlate) {
-      const result = await exportBuild3DTo3MF(currentPlate.spec, {
-        filenameSuffix: `plate-${currentPlate.index + 1}`,
-        compiledMeshes: effectiveCompiledMeshes,
-      });
-      downloadBlob(result.blob, result.filename);
-      setExportStatus(gt`Saved ${{ filename: result.filename }}`);
-      return;
-    }
-    if (format === "stl-zip") {
-      const result = await exportPrintablePartsZip(spec, printer.bedMm, effectiveCompiledMeshes);
-      downloadBlob(result.blob, result.filename);
-      setExportStatus(gt`Saved ${{ filename: result.filename }}`);
-      return;
-    }
-    if (format === "stl") {
-      const result = exportBuild3DToSTL(spec, { compiledMeshes: effectiveCompiledMeshes });
-      downloadBlob(result.blob, result.filename);
-      setExportStatus(gt`Saved ${{ filename: result.filename }}`);
-      return;
-    }
-    if (format === "dxf") {
-      const result = exportBuild3DToDXF(spec);
-      downloadBlob(result.blob, result.filename);
-      setExportStatus(gt`Saved ${{ filename: result.filename }}`);
-      return;
-    }
-    if (format === "py") {
-      const result = exportBuild3DToBuild123dPython(spec);
-      downloadBlob(result.blob, result.filename);
-      setExportStatus(gt`Saved ${{ filename: result.filename }}`);
-      return;
-    }
-    if (format === "3mf") {
-      const result = await exportBuild3DTo3MF(spec, { compiledMeshes: effectiveCompiledMeshes });
-      downloadBlob(result.blob, result.filename);
-      setExportStatus(gt`Saved ${{ filename: result.filename }}`);
-      return;
-    }
-    const result = await exportBuild3DToGLB(spec, effectiveCompiledMeshes);
-    downloadBlob(result.blob, result.filename);
-    setExportStatus(gt`Saved ${{ filename: result.filename }}`);
-  };
+      onOverhangSummary={(next) =>
+        setOverhangSummary((prev) =>
+          prev?.overhangPercent === next?.overhangPercent &&
+          prev?.steepOverhangPercent === next?.steepOverhangPercent &&
+          prev?.bedContactAreaMm2 === next?.bedContactAreaMm2
+            ? prev
+            : next,
+        )
+      }
+      onThicknessSummary={(next) =>
+        setThicknessSummary((prev) =>
+          prev?.minThicknessMm === next?.minThicknessMm &&
+          prev?.medianThicknessMm === next?.medianThicknessMm &&
+          prev?.thinAreaPercent === next?.thinAreaPercent
+            ? prev
+            : next,
+        )
+      }
+    />
+  );
 
   if (!spec) {
-    if (activeCadScript) {
-      const compileErr =
-        activeCompiledBundle && !activeCompiledBundle.ok ? activeCompiledBundle.error : null;
-      return (
-        <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-background p-6 text-center text-foreground">
+    if (activeSource) {
+      const waiting = (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-background p-6 text-center">
           <div className="flex size-12 items-center justify-center rounded-xl border border-border bg-card text-primary">
             <BoxIcon className="size-6" />
           </div>
           <h2 className="text-sm font-semibold text-foreground">
-            {compileErr
+            {compileError !== null
               ? gt`Manifold CAD Compile Error`
               : activeRevision?.isStreaming
                 ? gt`Streaming Parametric CAD...`
                 : gt`Compiling Watertight Manifold CAD...`}
           </h2>
-          {compileErr ? (
+          {compileError !== null ? (
             <p className="max-w-md rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 font-mono text-xs text-destructive">
-              {compileErr}
+              {compileError}
             </p>
           ) : (
             <p className="max-w-sm text-xs text-muted-foreground">
               {gt`Evaluating solid booleans, bevels, and watertight triangle meshes in C++ Manifold WASM.`}
             </p>
           )}
+          {compileError !== null && cadEdits !== NO_CAD_EDITS ? (
+            <Button size="xs" variant="outline" onClick={() => setStoredCadEdits(NO_CAD_EDITS)}>
+              {gt`Revert`}
+            </Button>
+          ) : null}
+          {props.revisions.length > 1 ? versionPicker : null}
+        </div>
+      );
+      // The keys carry this view over to the workspace below, so it starts up while the model is made.
+      return (
+        <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground">
+          <div key="workspace" className="relative flex min-h-0 flex-1 overflow-hidden">
+            {compileError === null && activeTab !== "build" ? viewport : null}
+            {waiting}
+          </div>
         </div>
       );
     }
@@ -872,69 +913,22 @@ export function Build3DPanel(props: Build3DPanelProps) {
     );
   }
 
-  const metrics = computeSpecMetrics(spec, effectiveCompiledMeshes);
-  const validation =
-    !hasPartOverrides && activeCompiledBundle?.validation
-      ? activeCompiledBundle.validation.report
-      : validateBuild3DSpec(spec);
-  const exactOverlaps =
-    !hasPartOverrides && activeCompiledBundle?.validation
-      ? activeCompiledBundle.validation.overlaps
-      : null;
-  const massProperties = activeCompiledBundle?.massProperties ?? null;
-  const clearanceReport = activeCompiledBundle?.clearanceReport ?? null;
-  const blueprintSvg =
-    activeTab === "build" && buildViewMode === "drawing" && effectiveCompiledMeshes
-      ? generateBuild3DBlueprintSvg(spec, effectiveCompiledMeshes, massProperties)
-      : null;
-  const blueprintDataUrl = blueprintSvg
-    ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(blueprintSvg)}`
-    : null;
+  const diagnostics = isChecking
+    ? []
+    : (exactValidation?.report ?? validateBuild3DSpec(spec)).diagnostics;
   const revisionDiff =
     comparePrevious && previousRevision ? diffBuild3DSpecs(previousRevision.spec, spec) : null;
   const selectedPart = selectedPartId
     ? (spec.parts.find((part) => part.id === selectedPartId) ?? null)
     : null;
-  const movingParts = spec.parts.filter((part) => part.motion !== undefined);
-  const printer = PRINTER_PROFILES.find((item) => item.id === printerId) ?? PRINTER_PROFILES[1]!;
-  const multiPlate = layoutPrintPlates(spec, printer.bedMm, {
-    groupByColor: groupPlateByColor,
-    compiledMeshes: effectiveCompiledMeshes,
-    autoOrient: autoOrientPlate,
-  });
-  const clampedPlateIndex = Math.min(activePlateIndex, Math.max(0, multiPlate.plates.length - 1));
-  const activePlate = multiPlate.plates[clampedPlateIndex] ?? null;
-  const activePlateMaxHeight = activePlate
-    ? Math.max(
-        4,
-        ...activePlate.spec.parts.map((p) => {
-          const rot = p.rotation ?? [0, 0, 0];
-          const [w, h, d] = p.size;
-          const approxH = Math.abs(rot[0]) === 90 ? d : Math.abs(rot[2]) === 90 ? w : h;
-          return p.position[1] + approxH / 2;
-        }),
-      )
-    : 30;
-  const clampedLayerHeight = Math.min(activePlateMaxHeight, Math.max(0.2, plateLayerHeightMm));
-  const fitsPrinterBed = multiPlate.plates.every((p) => p.fitsBed);
-  const paramDefs = activeCompiledBundle?.paramDefs ?? [];
-  const hasParamOverrides = Object.keys(cadParamOverrides).length > 0;
+  const paramDefs = shownModel?.paramDefs ?? [];
+  const hasParamOverrides = Object.keys(cadEdits.params).length > 0;
+  const codeDraft = cadEdits.draft ?? activeCadScript ?? "";
+  const runCodeDraft = () => editCad({ script: codeDraft, draft: null });
 
-  // Interactive assembly step playback state
-  const buildSteps = spec.build?.steps ?? [];
-  const clampedStepIndex = Math.min(assemblyStepIndex, Math.max(0, buildSteps.length - 1));
-  const currentAssemblyStep = buildSteps[clampedStepIndex] ?? null;
-  const assemblyCompletedPartIds = new Set<string>();
-  const assemblyActivePartIds = new Set<string>();
-  if (buildViewMode === "assembly" && buildSteps.length > 0) {
-    for (let i = 0; i < clampedStepIndex; i += 1) {
-      for (const pid of buildSteps[i]?.partIds ?? []) assemblyCompletedPartIds.add(pid);
-    }
-    for (const pid of currentAssemblyStep?.partIds ?? []) assemblyActivePartIds.add(pid);
-  }
-
-  const dfmErrorCount = validation.diagnostics.filter((d) => d.severity === "error").length;
-  const dfmWarningCount = validation.diagnostics.filter((d) => d.severity === "warning").length;
+  const checkingLabel = gt`Checking…`;
+  const dfmErrorCount = diagnostics.filter((d) => d.severity === "error").length;
+  const dfmWarningCount = diagnostics.filter((d) => d.severity === "warning").length;
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground">
@@ -983,6 +977,9 @@ export function Build3DPanel(props: Build3DPanelProps) {
         </div>
 
         <div className="flex min-w-0 items-center gap-1.5">
+          {shownBuild && !isCompiled && !activeRevision?.isStreaming ? (
+            <span className="shrink-0 text-2xs text-muted-foreground">{gt`Updating…`}</span>
+          ) : null}
           <span className="truncate text-xs font-medium text-foreground">{spec.title}</span>
           {activeRevision?.isStreaming ? (
             <span className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-2xs font-medium text-primary">
@@ -1005,31 +1002,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
               {gt`Diff`}
             </button>
           ) : null}
-          {props.revisions.length > 0 ? (
-            <div className="flex items-center gap-0.5 rounded-md border border-border bg-muted p-0.5">
-              {props.revisions.map((rev, idx) => {
-                const isCurrent = activeRevision?.version === rev.version;
-                return (
-                  <button
-                    key={rev.version}
-                    type="button"
-                    onClick={() => {
-                      setSelectedRevisionIndex(idx);
-                      setComparePrevious(false);
-                    }}
-                    className={cn(
-                      "rounded px-1.5 py-0.5 text-2xs font-medium",
-                      isCurrent
-                        ? "bg-background text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {`v${rev.version}`}
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
+          {versionPicker ?? (
             <span className="rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
               {gt`Sample`}
             </span>
@@ -1037,668 +1010,69 @@ export function Build3DPanel(props: Build3DPanelProps) {
         </div>
       </div>
 
+      {shownBuild && compileError !== null ? (
+        <div
+          role="alert"
+          className="shrink-0 space-y-0.5 border-b border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-destructive"
+        >
+          <p>{gt`This change did not build, so the last working version is shown.`}</p>
+          <p className="max-h-16 overflow-y-auto font-mono text-2xs">{compileError}</p>
+        </div>
+      ) : null}
+
       {/* Main body */}
       {activeTab === "build" ? (
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 [&>*]:shrink-0">
-          {/* Interactive Build Viewport: Parts Trays / Print Plate / Assembly Steps */}
-          <div className="overflow-hidden rounded-lg border border-border bg-card">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
-              <div className="flex items-center gap-1 text-xs">
-                <button
-                  type="button"
-                  aria-pressed={buildViewMode === "trays"}
-                  onClick={() => setBuildViewMode("trays")}
-                  className="rounded-md px-2 py-1 aria-pressed:bg-accent aria-pressed:font-medium"
-                >
-                  {gt`Parts`}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={buildViewMode === "plate"}
-                  onClick={() => setBuildViewMode("plate")}
-                  className="rounded-md px-2 py-1 aria-pressed:bg-accent aria-pressed:font-medium"
-                >
-                  {gt`3D Print Plate Layout`}
-                </button>
-                {buildSteps.length > 0 ? (
-                  <button
-                    type="button"
-                    aria-pressed={buildViewMode === "assembly"}
-                    onClick={() => setBuildViewMode("assembly")}
-                    className="rounded-md px-2 py-1 aria-pressed:bg-accent aria-pressed:font-medium"
-                  >
-                    {gt`Assembly Steps`}
-                  </button>
-                ) : null}
-                {effectiveCompiledMeshes ? (
-                  <button
-                    type="button"
-                    aria-pressed={buildViewMode === "drawing"}
-                    onClick={() => setBuildViewMode("drawing")}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 aria-pressed:bg-accent aria-pressed:font-medium"
-                  >
-                    <FileTextIcon className="size-3" />
-                    {gt`Technical Drawing`}
-                  </button>
-                ) : null}
-              </div>
-
-              {buildViewMode === "drawing" ? (
-                <Button size="sm" variant="outline" onClick={() => void runExport("blueprint")}>
-                  <DownloadIcon className="size-3.5" />
-                  {gt`Download Blueprint (SVG)`}
-                </Button>
-              ) : null}
-
-              {buildViewMode === "plate" ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlateLayerEnabled((prev) => {
-                        if (prev) setPlayPlatePrint(false);
-                        return !prev;
-                      });
-                      setPlateOverhangOverlay(false);
-                    }}
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-2xs font-medium transition-colors",
-                      plateLayerEnabled
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "border-border bg-background text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    <LayersIcon className="size-3" />
-                    {gt`Layers`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlateOverhangOverlay((prev) => !prev);
-                      setPlateLayerEnabled(false);
-                    }}
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-2xs font-medium transition-colors",
-                      plateOverhangOverlay
-                        ? "border-warning bg-warning text-warning-foreground"
-                        : "border-border bg-background text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    <FlameIcon className="size-3" />
-                    {gt`Overhangs`}
-                  </button>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-2xs text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={autoOrientPlate}
-                      onChange={(event) => {
-                        setAutoOrientPlate(event.target.checked);
-                        setActivePlateIndex(0);
-                      }}
-                      className="accent-primary"
-                    />
-                    {gt`Auto-orient`}
-                  </label>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-2xs text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={groupPlateByColor}
-                      onChange={(event) => {
-                        setGroupPlateByColor(event.target.checked);
-                        setActivePlateIndex(0);
-                      }}
-                      className="accent-primary"
-                    />
-                    {gt`Group by color`}
-                  </label>
-                  <select
-                    value={printerId}
-                    onChange={(event) => {
-                      setPrinterId(event.target.value);
-                      setActivePlateIndex(0);
-                    }}
-                    aria-label={gt`3D printer profile`}
-                    className="rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
-                  >
-                    {PRINTER_PROFILES.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {gt`${{ name: item.name }} (${{ x: item.bedMm[0] }}×${{ y: item.bedMm[1] }}×${{ z: item.bedMm[2] }}mm)`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : null}
-
-              {buildViewMode === "assembly" && currentAssemblyStep ? (
-                <div className="flex items-center gap-1.5 text-xs">
-                  <button
-                    type="button"
-                    disabled={clampedStepIndex <= 0}
-                    onClick={() => setAssemblyStepIndex((prev) => Math.max(0, prev - 1))}
-                    aria-label={gt`Previous step`}
-                    className="rounded border border-border p-1 text-muted-foreground hover:bg-accent disabled:opacity-40"
-                  >
-                    <ChevronLeftIcon className="size-3.5" />
-                  </button>
-                  <span className="font-mono text-2xs text-foreground">
-                    {`${clampedStepIndex + 1} / ${buildSteps.length}`}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={clampedStepIndex >= buildSteps.length - 1}
-                    onClick={() =>
-                      setAssemblyStepIndex((prev) => Math.min(buildSteps.length - 1, prev + 1))
-                    }
-                    aria-label={gt`Next step`}
-                    className="rounded border border-border p-1 text-muted-foreground hover:bg-accent disabled:opacity-40"
-                  >
-                    <ChevronRightIcon className="size-3.5" />
-                  </button>
-                </div>
-              ) : null}
-            </div>
-
-            {buildViewMode === "plate" && multiPlate.plates.length > 1 ? (
-              <div className="flex flex-wrap items-center gap-1.5 border-b border-border bg-muted/40 px-3 py-1.5 text-2xs">
-                {multiPlate.plates.map((plate, idx) => (
-                  <button
-                    key={plate.index}
-                    type="button"
-                    onClick={() => setActivePlateIndex(idx)}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium transition-colors",
-                      idx === clampedPlateIndex
-                        ? "border-primary bg-primary/15 text-foreground"
-                        : "border-border bg-background text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {plate.color ? (
-                      <span
-                        className="inline-block size-2 rounded-full border border-border"
-                        style={{ backgroundColor: plate.color }}
-                      />
-                    ) : null}
-                    <span>{gt`Plate ${{ number: idx + 1 }} (${{ count: plate.partCount }})`}</span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
-
-            {buildViewMode === "plate" && plateLayerEnabled ? (
-              <div className="flex flex-wrap items-center gap-3 border-b border-border bg-muted/40 px-3 py-1.5 text-2xs">
-                <button
-                  type="button"
-                  onClick={() => setPlayPlatePrint((prev) => !prev)}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition-colors",
-                    playPlatePrint
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-border bg-background text-foreground hover:bg-accent",
-                  )}
-                >
-                  {playPlatePrint ? (
-                    <PauseIcon className="size-3" />
-                  ) : (
-                    <PlayIcon className="size-3" />
-                  )}
-                  {playPlatePrint ? gt`Pause Print` : gt`Play Print`}
-                </button>
-                <span className="font-mono font-semibold text-primary">
-                  {gt`Layer ${{ layer: Math.max(1, Math.round(clampedLayerHeight / 0.2)) }} / ${{ total: Math.max(1, Math.round(activePlateMaxHeight / 0.2)) }} · Z = ${{ z: clampedLayerHeight.toFixed(1) }} mm`}
-                </span>
-                <input
-                  type="range"
-                  min={0.2}
-                  max={Number(activePlateMaxHeight.toFixed(1))}
-                  step={0.2}
-                  value={clampedLayerHeight}
-                  onChange={(event) => setPlateLayerHeightMm(Number(event.target.value))}
-                  aria-label={gt`Print plate Z layer height`}
-                  className="min-w-36 flex-1 accent-primary"
-                />
-              </div>
-            ) : null}
-
-            {buildViewMode === "drawing" && blueprintDataUrl ? (
-              <div className="scrollbar-gutter-both max-h-[68vh] w-full overflow-auto bg-muted/60 p-3">
-                <img
-                  src={blueprintDataUrl}
-                  alt={gt`2D Technical CAD Blueprint for ${{ title: spec.title }}`}
-                  className="mx-auto block h-auto w-full max-w-5xl rounded border border-border bg-card shadow-sm"
-                />
-              </div>
-            ) : (
-              <div className="h-[60vh] min-h-80 w-full">
-                <Build3DViewport
-                  spec={buildViewMode === "plate" && activePlate ? activePlate.spec : spec}
-                  compiledMeshes={effectiveCompiledMeshes}
-                  exactOverlaps={exactOverlaps}
-                  massProperties={massProperties}
-                  clearanceReport={clearanceReport}
-                  mode={buildViewMode === "drawing" ? "trays" : buildViewMode}
-                  plateLayerHeightMm={
-                    buildViewMode === "plate" && plateLayerEnabled ? clampedLayerHeight : null
-                  }
-                  playPlatePrint={buildViewMode === "plate" && plateLayerEnabled && playPlatePrint}
-                  trayFallback={gt`Parts`}
-                  toolMode="select"
-                  selectedPartId={selectedPartId}
-                  highlightedPartIds={highlightedPartIds}
-                  hiddenPartIds={hiddenPartIds}
-                  assemblyCompletedPartIds={
-                    buildViewMode === "assembly" ? assemblyCompletedPartIds : undefined
-                  }
-                  assemblyActivePartIds={
-                    buildViewMode === "assembly" ? assemblyActivePartIds : undefined
-                  }
-                  wireframe={false}
-                  xray={false}
-                  explodeAmount={0}
-                  sectionAxis="z"
-                  sectionPosition={1}
-                  analysisMode={
-                    buildViewMode === "plate" && plateOverhangOverlay ? "overhang" : "none"
-                  }
-                  stressOverlay={false}
-                  stressPartId={null}
-                  stressLoadNewtons={40}
-                  stressDirection="down"
-                  motionValues={{}}
-                  playingMotion={false}
-                  measurement={null}
-                  changePin={null}
-                  buildPlateBedMm={printer.bedMm}
-                  cameraPresetRequest={null}
-                  onSelectPart={setSelectedPartId}
-                  onSetMotionValue={setMotionValue}
-                  onTriggerPartMotion={triggerPartMotion}
-                  onMeasurementChange={setMeasurement}
-                  onChangePin={setChangePin}
-                  onOverhangSummary={(next) =>
-                    setPlateOverhangSummary((prev) =>
-                      prev?.overhangPercent === next?.overhangPercent &&
-                      prev?.steepOverhangPercent === next?.steepOverhangPercent
-                        ? prev
-                        : next,
-                    )
-                  }
-                />
-              </div>
-            )}
-
-            {buildViewMode === "assembly" && currentAssemblyStep ? (
-              <div className="border-t border-border bg-muted/30 px-3 py-2 text-xs">
-                <div className="font-semibold text-foreground">
-                  {`${clampedStepIndex + 1}. ${currentAssemblyStep.title}`}
-                </div>
-                {currentAssemblyStep.detail ? (
-                  <p className="mt-0.5 text-muted-foreground">{currentAssemblyStep.detail}</p>
-                ) : null}
-              </div>
-            ) : null}
-
-            {buildViewMode === "plate" ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs">
-                <div className="flex items-center gap-2">
-                  {fitsPrinterBed ? (
-                    <>
-                      <CheckCircle2Icon className="size-4 shrink-0 text-success" />
-                      <span className="text-success">
-                        {gt`Printable parts fit on ${{ printer: printer.name }} (${plural({ count: multiPlate.plates.length }, { one: part`${{ count: multiPlate.plates.length }} plate`, other: part`${{ count: multiPlate.plates.length }} plates` })}).`}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <AlertTriangleIcon className="size-4 shrink-0 text-warning" />
-                      <span className="text-warning">
-                        {gt`One or more parts exceed ${{ printer: printer.name }} bed (${{ bed: printer.bedMm.join("×") }}mm).`}
-                      </span>
-                    </>
-                  )}
-                </div>
-                {buildViewMode === "plate" && plateOverhangOverlay && plateOverhangSummary ? (
-                  <span
-                    className={cn(
-                      "font-mono text-2xs",
-                      plateOverhangSummary.needsSupports ? "text-warning" : "text-success",
-                    )}
-                  >
-                    {plateOverhangSummary.needsSupports
-                      ? gt`Plate >45°: ${{ warn: plateOverhangSummary.overhangPercent }}% · >60°: ${{ steep: plateOverhangSummary.steepOverhangPercent }}% · Supports needed`
-                      : gt`Plate >45°: ${{ warn: plateOverhangSummary.overhangPercent }}% · Clean flat print`}
-                  </span>
-                ) : multiPlate.excludedNonPrintableCount > 0 ? (
-                  <span className="text-2xs text-muted-foreground">
-                    {gt`Excluded ${{ count: multiPlate.excludedNonPrintableCount }} non-printed hardware/decal/sheet parts`}
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <div className="rounded-lg border border-border bg-card p-2.5">
-              <div className="text-2xs text-muted-foreground">{gt`Assembly Size`}</div>
-              <div className="mt-0.5 text-xs font-semibold text-foreground">
-                {gt`${{ width: Math.round(metrics.widthMm) }} × ${{ depth: Math.round(metrics.depthMm) }} × ${{ height: Math.round(metrics.heightMm) }} mm`}
-              </div>
-            </div>
-            <div className="rounded-lg border border-border bg-card p-2.5">
-              <div className="text-2xs text-muted-foreground">{gt`Parts`}</div>
-              <div className="mt-0.5 text-xs font-semibold text-foreground">
-                {gt`${{ count: spec.parts.length }} total · ${{ printed: validation.summary?.printableCount ?? 0 }} printed`}
-              </div>
-            </div>
-            <div className="rounded-lg border border-border bg-card p-2.5">
-              <div className="text-2xs text-muted-foreground">{gt`Est. Filament`}</div>
-              <div className="mt-0.5 text-xs font-semibold text-foreground">
-                {gt`~${{ grams: metrics.estimatedFilamentGrams }} g PLA`}
-              </div>
-            </div>
-            <div className="rounded-lg border border-border bg-card p-2.5">
-              <div className="text-2xs text-muted-foreground">{gt`Est. Total Mass`}</div>
-              <div className="mt-0.5 text-xs font-semibold text-foreground">
-                {massProperties
-                  ? gt`${{ grams: massProperties.totalMassGrams }} g · ${massProperties.stable ? gt`Stable` : gt`Tip risk`}`
-                  : `${Math.floor(metrics.estimatedPrintMinutes / 60)}h ${metrics.estimatedPrintMinutes % 60}m`}
-              </div>
-            </div>
-          </div>
-
-          {/* Export buttons (Z-up slicer-ready print plate + assembled + CAD) */}
-          <div className="rounded-lg border border-border bg-card p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-foreground">
-                {gt`Export Fabrication Files (Z-up Slicer Ready)`}
-              </span>
-              {exportStatus ? <span className="text-2xs text-success">{exportStatus}</span> : null}
-            </div>
-            <div className="mt-2.5 flex flex-wrap gap-2">
-              <Button size="sm" variant="default" onClick={() => void runExport("plate-3mf")}>
-                <DownloadIcon className="size-3.5" />
-                {gt`3MF (Print Plate)`}
-              </Button>
-              {effectiveCompiledMeshes ? (
-                <Button size="sm" variant="secondary" onClick={() => void runExport("gcode")}>
-                  <DownloadIcon className="size-3.5" />
-                  {gt`G-Code (.gcode)`}
-                </Button>
-              ) : null}
-              <Button size="sm" variant="secondary" onClick={() => void runExport("plate-stl")}>
-                <DownloadIcon className="size-3.5" />
-                {gt`STL (Print Plate)`}
-              </Button>
-              <Button size="sm" variant="secondary" onClick={() => void runExport("stl-zip")}>
-                <DownloadIcon className="size-3.5" />
-                {gt`All Printed STLs (.zip)`}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => void runExport("step")}>
-                <DownloadIcon className="size-3.5" />
-                {gt`STEP (Analytic B-Rep)`}
-              </Button>
-              {effectiveCompiledMeshes ? (
-                <Button size="sm" variant="outline" onClick={() => void runExport("blueprint")}>
-                  <FileTextIcon className="size-3.5" />
-                  {gt`Blueprint (SVG)`}
-                </Button>
-              ) : null}
-              <Button size="sm" variant="outline" onClick={() => void runExport("3mf")}>
-                <DownloadIcon className="size-3.5" />
-                {gt`3MF (Assembled)`}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => void runExport("stl")}>
-                <DownloadIcon className="size-3.5" />
-                {gt`STL (Assembled)`}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => void runExport("glb")}>
-                <DownloadIcon className="size-3.5" />
-                {gt`GLB (3D Scene)`}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => void runExport("dxf")}>
-                <DownloadIcon className="size-3.5" />
-                {gt`DXF (2D Cut)`}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => void runExport("py")}>
-                <DownloadIcon className="size-3.5" />
-                {gt`build123d .py (STEP)`}
-              </Button>
-            </div>
-          </div>
-
-          {/* Build steps */}
-          {buildSteps.length > 0 ? (
-            <div className="rounded-lg border border-border bg-card p-3">
-              <div className="text-xs font-semibold text-foreground">{gt`Build Steps`}</div>
-              <ol className="mt-2 space-y-2">
-                {buildSteps.map((step, index) => (
-                  <li
-                    key={step.title}
-                    className="rounded-md border border-border bg-background p-2.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-foreground">
-                        {`${index + 1}. ${step.title}`}
-                      </span>
-                      {step.partIds && step.partIds.length > 0 ? (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAssemblyStepIndex(index);
-                              setBuildViewMode("assembly");
-                            }}
-                            className="rounded bg-primary/15 px-2 py-0.5 text-2xs font-medium text-primary hover:bg-primary/25"
-                          >
-                            {gt`Preview Step`}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setHighlightedPartIds(new Set(step.partIds));
-                              selectTab("editor");
-                            }}
-                            className="rounded bg-accent px-2 py-0.5 text-2xs text-accent-foreground hover:bg-accent/80"
-                          >
-                            {gt`Highlight in Editor`}
-                          </button>
-                        </div>
-                      ) : null}
-                    </div>
-                    {step.detail ? (
-                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                        {step.detail}
-                      </p>
-                    ) : null}
-                  </li>
-                ))}
-              </ol>
-            </div>
-          ) : null}
-
-          {/* Hardware and print notes */}
-          {spec.build?.hardware || spec.build?.notes ? (
-            <div className="space-y-2 rounded-lg border border-border bg-card p-3">
-              {spec.build.hardware && spec.build.hardware.length > 0 ? (
-                <div>
-                  <div className="text-xs font-semibold text-foreground">{gt`Hardware & BOM`}</div>
-                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
-                    {spec.build.hardware.map((item) => (
-                      <li key={item}>{item}</li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-              {spec.build.notes ? (
-                <div>
-                  <div className="text-xs font-semibold text-foreground">{gt`Print Notes`}</div>
-                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    {spec.build.notes}
-                  </p>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
-          {/* Parts and Cut List with fabrication tags and per-part STL download */}
-          <div className="rounded-lg border border-border bg-card p-3">
-            <div className="text-xs font-semibold text-foreground">{gt`Parts & Cut List`}</div>
-            <div className="mt-2 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-border text-2xs text-muted-foreground">
-                  <tr>
-                    <th className="py-1.5 pr-2 font-medium">{gt`Part`}</th>
-                    <th className="py-1.5 pr-2 font-medium">{gt`Process`}</th>
-                    <th className="py-1.5 pr-2 font-medium">{gt`Size (mm)`}</th>
-                    <th className="py-1.5 pr-2 text-right font-medium">{gt`Vol`}</th>
-                    <th className="py-1.5 text-right font-medium">{gt`Export`}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {metrics.parts.map((part) => (
-                    <tr key={part.id} className="text-foreground">
-                      <td className="py-1.5 pr-2">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className="inline-block size-2.5 shrink-0 rounded-full border border-border"
-                            style={{ backgroundColor: part.color }}
-                          />
-                          <span className="truncate">{part.name}</span>
-                        </div>
-                      </td>
-                      <td className="py-1.5 pr-2">
-                        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
-                          {part.fabrication}
-                        </span>
-                      </td>
-                      <td className="py-1.5 pr-2 font-mono text-2xs text-muted-foreground">
-                        {`${Math.round(part.size[0])}×${Math.round(part.size[1])}×${Math.round(part.size[2])}`}
-                      </td>
-                      <td className="py-1.5 pr-2 text-right font-mono text-2xs text-muted-foreground">
-                        {`${part.volumeCm3.toFixed(1)} cm³`}
-                      </td>
-                      <td className="py-1.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => void runExport("stl", part.id)}
-                          className="rounded bg-accent px-1.5 py-0.5 text-2xs text-accent-foreground hover:bg-accent/80"
-                        >
-                          {gt`STL`}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
+        <Build3DBuildTab
+          spec={spec}
+          compiledMeshes={effectiveCompiledMeshes}
+          exactOverlaps={exactOverlaps}
+          massProperties={massProperties}
+          clearanceReport={clearanceReport}
+          source={shownBuild?.source ?? null}
+          options={buildOptions}
+          onOptionsChange={(change) => setBuildOptions((prev) => ({ ...prev, ...change }))}
+          selectedPartId={selectedPartId}
+          onSelectPart={setSelectedPartId}
+          onShowInEditor={(partIds) => {
+            setHighlightedPartIds(new Set(partIds));
+            selectTab("editor");
+          }}
+        />
       ) : (
-        <div className="relative flex min-h-0 flex-1 overflow-hidden">
-          <Build3DViewport
-            spec={spec}
-            compiledMeshes={effectiveCompiledMeshes}
-            exactOverlaps={exactOverlaps}
-            massProperties={massProperties}
-            clearanceReport={clearanceReport}
-            compareSpec={comparePrevious && previousRevision ? previousRevision.spec : null}
-            mode={activeTab === "try" ? "try" : "editor"}
-            studioPreset={studioPreset}
-            pathTrace={pathTrace}
-            onPathTraceSamples={(n, max) => {
-              setPathTraceSamples((prev) => (prev === n ? prev : n));
-              setPathTraceMaxSamples((prev) => (prev === max ? prev : max));
-            }}
-            turntable={turntable}
-            showCenterOfMass={showCenterOfMass}
-            poweredOffPartIds={poweredOffPartIds}
-            tryScene={tryScene}
-            toolMode={toolMode}
-            gizmoMode={activeTab === "editor" ? gizmoMode : "none"}
-            selectedPartId={selectedPartId}
-            highlightedPartIds={highlightedPartIds}
-            hiddenPartIds={hiddenPartIds}
-            wireframe={activeTab === "editor" && wireframe}
-            xray={activeTab === "editor" && xray}
-            explodeAmount={activeTab === "editor" ? explodeAmount : 0}
-            sectionAxis={sectionAxis}
-            sectionPosition={sectionPosition}
-            showCollisions={activeTab === "editor" && dfmDrawerOpen}
-            analysisMode={activeTab === "try" ? analysisMode : "none"}
-            stressOverlay={activeTab === "try" && analysisMode === "stress"}
-            stressPartId={stressPartId}
-            stressLoadNewtons={stressLoadNewtons}
-            stressDirection={stressDirection}
-            motionValues={motionValues}
-            spinningPartIds={spinningPartIds}
-            playingMotion={activeTab === "try" && playingMotion}
-            showAllCallouts={showAllCallouts}
-            measurement={activeTab === "editor" ? measurement : null}
-            changePin={activeTab === "editor" ? changePin : null}
-            cameraPresetRequest={cameraPresetRequest}
-            viewportHandleRef={viewportHandleRef}
-            onSelectPart={(id) => {
-              setSelectedPartId(id);
-              if (highlightedPartIds.size > 0) setHighlightedPartIds(new Set());
-            }}
-            onTransformPart={handleTransformPart}
-            onSetMotionValue={setMotionValue}
-            onTriggerPartMotion={triggerPartMotion}
-            onMeasurementChange={setMeasurement}
-            onChangePin={setChangePin}
-            onStressSummary={(next) =>
-              setStressSummary((prev) =>
-                prev?.maxStressMpa === next?.maxStressMpa &&
-                prev?.maxDeflectionMm === next?.maxDeflectionMm &&
-                prev?.safetyFactor === next?.safetyFactor
-                  ? prev
-                  : next,
-              )
-            }
-            onOverhangSummary={(next) =>
-              setOverhangSummary((prev) =>
-                prev?.overhangPercent === next?.overhangPercent &&
-                prev?.steepOverhangPercent === next?.steepOverhangPercent &&
-                prev?.bedContactAreaMm2 === next?.bedContactAreaMm2
-                  ? prev
-                  : next,
-              )
-            }
-            onThicknessSummary={(next) =>
-              setThicknessSummary((prev) =>
-                prev?.minThicknessMm === next?.minThicknessMm &&
-                prev?.medianThicknessMm === next?.medianThicknessMm &&
-                prev?.thinAreaPercent === next?.thinAreaPercent
-                  ? prev
-                  : next,
-              )
-            }
-          />
+        <div key="workspace" className="relative flex min-h-0 flex-1 overflow-hidden">
+          {viewport}
 
           {/* Top-left DFM status pill & Diff badge in Editor */}
           {activeTab === "editor" ? (
-            <div className="pointer-events-auto absolute top-3 left-3 z-10 flex flex-col gap-2">
+            <div className="pointer-events-auto absolute top-3 left-3 z-20 flex flex-col gap-2">
               <button
                 type="button"
                 onClick={() => setDfmDrawerOpen((prev) => !prev)}
                 className={cn(
                   "inline-flex w-fit items-center gap-1.5 rounded-lg border px-2.5 py-1 text-2xs font-medium shadow backdrop-blur transition-colors",
-                  dfmErrorCount > 0
-                    ? "border-destructive/50 bg-card/90 text-destructive"
-                    : dfmWarningCount > 0
-                      ? "border-warning/50 bg-card/90 text-warning"
-                      : "border-border bg-card/90 text-success",
+                  isChecking
+                    ? "border-border bg-card/90 text-muted-foreground"
+                    : dfmErrorCount > 0
+                      ? "border-destructive/50 bg-card/90 text-destructive"
+                      : dfmWarningCount > 0
+                        ? "border-warning/50 bg-card/90 text-warning"
+                        : "border-border bg-card/90 text-success",
                 )}
               >
-                {dfmErrorCount > 0 || dfmWarningCount > 0 ? (
+                {isChecking ? (
+                  <ScanSearchIcon className="size-3.5" />
+                ) : dfmErrorCount > 0 || dfmWarningCount > 0 ? (
                   <AlertTriangleIcon className="size-3.5" />
                 ) : (
                   <CheckCircle2Icon className="size-3.5" />
                 )}
-                {dfmErrorCount > 0
-                  ? gt`DFM: ${{ count: dfmErrorCount }} errors`
-                  : dfmWarningCount > 0
-                    ? gt`DFM: ${{ count: dfmWarningCount }} checks`
-                    : gt`DFM: OK`}
+                {isChecking
+                  ? checkingLabel
+                  : dfmErrorCount > 0
+                    ? gt`DFM: ${{ count: dfmErrorCount }} errors`
+                    : dfmWarningCount > 0
+                      ? gt`DFM: ${{ count: dfmWarningCount }} checks`
+                      : gt`DFM: OK`}
               </button>
 
               {showCenterOfMass && massProperties ? (
@@ -1720,13 +1094,15 @@ export function Build3DPanel(props: Build3DPanelProps) {
                       <XIcon className="size-3.5" />
                     </button>
                   </div>
-                  {validation.diagnostics.length === 0 ? (
+                  {diagnostics.length === 0 ? (
                     <p className="mt-2 text-muted-foreground">
-                      {gt`No geometry errors, floating parts, missed cutouts, thin walls, or collisions detected.`}
+                      {isChecking
+                        ? checkingLabel
+                        : gt`No geometry errors, floating parts, missed cutouts, thin walls, or collisions detected.`}
                     </p>
                   ) : (
                     <ul className="mt-2 space-y-1.5">
-                      {validation.diagnostics.map((diag) => (
+                      {diagnostics.map((diag) => (
                         <li
                           key={`${diag.code}:${diag.partIds.join(",")}:${diag.message}`}
                           className="rounded border border-border bg-background p-2"
@@ -1800,7 +1176,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
 
           {/* Top-right floating viewport controls + stacked right drawers */}
           {activeTab === "editor" ? (
-            <div className="pointer-events-none absolute top-3 right-3 bottom-20 z-10 flex max-w-[calc(100%-8.5rem)] flex-col items-end gap-2">
+            <div className="pointer-events-none absolute top-3 right-3 bottom-20 z-10 flex max-w-[calc(100%-10rem)] flex-col items-end gap-2">
               <div className="pointer-events-auto flex shrink-0 flex-wrap items-center justify-end gap-1 rounded-lg border border-border bg-card/90 p-1 backdrop-blur">
                 <button
                   type="button"
@@ -1950,11 +1326,10 @@ export function Build3DPanel(props: Build3DPanelProps) {
                     {gt`Customize`}
                   </button>
                 ) : null}
-                {activeCadScript ? (
+                {activeCadScript !== null ? (
                   <button
                     type="button"
                     onClick={() => {
-                      if (!codeDrawerOpen) setCodeDraft(activeCadScript);
                       setCodeDrawerOpen((prev) => !prev);
                       setPartsDrawerOpen(false);
                       setCustomizeDrawerOpen(false);
@@ -1997,7 +1372,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
                       {hasParamOverrides ? (
                         <button
                           type="button"
-                          onClick={() => setCadParamOverrides({})}
+                          onClick={() => editCad({ params: NO_CAD_EDITS.params })}
                           className="text-2xs font-normal text-warning hover:underline"
                         >
                           {gt`Reset`}
@@ -2014,31 +1389,36 @@ export function Build3DPanel(props: Build3DPanelProps) {
                     </div>
                   </div>
                   <div className="space-y-2.5">
-                    {paramDefs.map((param) => (
-                      <label key={param.key} className="flex flex-col gap-1">
-                        <div className="flex items-center justify-between text-2xs">
-                          <span className="font-medium text-foreground">{param.label}</span>
-                          <span className="font-mono text-primary">
-                            {`${Number(param.value.toFixed(2))}${param.unit ? ` ${param.unit}` : ""}`}
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={param.min}
-                          max={param.max}
-                          step={param.step}
-                          value={param.value}
-                          onChange={(event) =>
-                            setCadParamOverrides((prev) => ({
-                              ...prev,
-                              [param.key]: Number(event.target.value),
-                            }))
-                          }
-                          aria-label={param.label}
-                          className="w-full accent-primary"
-                        />
-                      </label>
-                    ))}
+                    {paramDefs.map((param) => {
+                      const value = cadEdits.params[param.key] ?? param.value;
+                      return (
+                        <label key={param.key} className="flex flex-col gap-1">
+                          <div className="flex items-center justify-between text-2xs">
+                            <span className="font-medium text-foreground">{param.label}</span>
+                            <span className="font-mono text-primary">
+                              {`${Number(value.toFixed(2))}${param.unit ? ` ${param.unit}` : ""}`}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={param.min}
+                            max={param.max}
+                            step={param.step}
+                            value={value}
+                            onChange={(event) =>
+                              editCad({
+                                params: {
+                                  ...cadEdits.params,
+                                  [param.key]: Number(event.target.value),
+                                },
+                              })
+                            }
+                            aria-label={param.label}
+                            className="w-full accent-primary"
+                          />
+                        </label>
+                      );
+                    })}
                   </div>
                   {hasParamOverrides && props.onRequestPartChange ? (
                     <Button
@@ -2046,8 +1426,8 @@ export function Build3DPanel(props: Build3DPanelProps) {
                       variant="secondary"
                       onClick={() => {
                         const summary = paramDefs
-                          .filter((p) => cadParamOverrides[p.key] !== undefined)
-                          .map((p) => `${p.key}=${p.value}${p.unit ?? ""}`)
+                          .filter((p) => cadEdits.params[p.key] !== undefined)
+                          .map((p) => `${p.key}=${cadEdits.params[p.key]}${p.unit ?? ""}`)
                           .join(", ");
                         props.onRequestPartChange?.(
                           `Update the 3D CAD parameters to: ${summary}`,
@@ -2063,28 +1443,21 @@ export function Build3DPanel(props: Build3DPanelProps) {
               ) : null}
 
               {/* Live t3-cad Script Code Editor Drawer */}
-              {codeDrawerOpen && activeCadScript ? (
+              {codeDrawerOpen && activeCadScript !== null ? (
                 <div className="pointer-events-auto flex min-h-0 w-96 max-w-full flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card/95 shadow-2xl backdrop-blur">
                   <div className="flex items-center justify-between border-b border-border px-3 py-2 text-xs font-semibold text-foreground">
                     <span>{gt`Live Manifold CAD (t3-cad)`}</span>
                     <div className="flex items-center gap-1.5">
-                      {customCadScript !== null ? (
+                      {codeDraft !== baseCadScript ? (
                         <button
                           type="button"
-                          onClick={() => {
-                            setCustomCadScript(null);
-                            setCodeDraft(baseCadScript ?? "");
-                          }}
+                          onClick={() => editCad({ script: null, draft: null })}
                           className="text-2xs font-normal text-warning hover:underline"
                         >
                           {gt`Revert`}
                         </button>
                       ) : null}
-                      <Button
-                        size="xs"
-                        variant="default"
-                        onClick={() => setCustomCadScript(codeDraft)}
-                      >
+                      <Button size="xs" variant="default" onClick={runCodeDraft}>
                         {gt`Run`}
                       </Button>
                       <button
@@ -2097,20 +1470,13 @@ export function Build3DPanel(props: Build3DPanelProps) {
                       </button>
                     </div>
                   </div>
-                  {activeCompiledBundle &&
-                  !activeCompiledBundle.ok &&
-                  activeCompiledBundle.error ? (
-                    <div className="border-b border-destructive/40 bg-destructive/10 px-3 py-1.5 font-mono text-2xs text-destructive">
-                      {activeCompiledBundle.error}
-                    </div>
-                  ) : null}
                   <textarea
                     value={codeDraft}
-                    onChange={(event) => setCodeDraft(event.target.value)}
+                    onChange={(event) => editCad({ draft: event.target.value })}
                     onKeyDown={(event) => {
                       if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
                         event.preventDefault();
-                        setCustomCadScript(codeDraft);
+                        runCodeDraft();
                       }
                     }}
                     spellCheck={false}
@@ -2636,360 +2002,53 @@ export function Build3DPanel(props: Build3DPanelProps) {
               </div>
             </div>
           ) : (
-            <div className="pointer-events-auto absolute bottom-3 left-1/2 z-10 flex max-h-[45%] w-max max-w-[95%] -translate-x-1/2 flex-col gap-2 overflow-y-auto rounded-lg border border-border bg-card/95 p-2.5 text-xs shadow-xl backdrop-blur">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setPlayingMotion((prev) => !prev)}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium",
-                      playingMotion
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-accent text-accent-foreground hover:bg-accent/80",
-                    )}
-                  >
-                    {playingMotion ? (
-                      <PauseIcon className="size-3.5" />
-                    ) : (
-                      <PlayIcon className="size-3.5" />
-                    )}
-                    {playingMotion ? gt`Pause` : gt`Play motion`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPathTrace(false);
-                      setAnalysisMode((prev) => (prev === "overhang" ? "none" : "overhang"));
-                    }}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium",
-                      analysisMode === "overhang"
-                        ? "bg-warning text-warning-foreground"
-                        : "bg-accent text-accent-foreground hover:bg-accent/80",
-                    )}
-                  >
-                    <FlameIcon className="size-3.5" />
-                    {gt`Overhangs`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPathTrace(false);
-                      setAnalysisMode((prev) => (prev === "thickness" ? "none" : "thickness"));
-                    }}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium",
-                      analysisMode === "thickness"
-                        ? "bg-warning text-warning-foreground"
-                        : "bg-accent text-accent-foreground hover:bg-accent/80",
-                    )}
-                  >
-                    <GaugeIcon className="size-3.5" />
-                    {gt`Thickness`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPathTrace(false);
-                      setAnalysisMode((prev) => (prev === "clearance" ? "none" : "clearance"));
-                    }}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium",
-                      analysisMode === "clearance"
-                        ? "bg-warning text-warning-foreground"
-                        : "bg-accent text-accent-foreground hover:bg-accent/80",
-                    )}
-                  >
-                    <CrosshairIcon className="size-3.5" />
-                    {gt`Clearance`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPathTrace(false);
-                      setAnalysisMode((prev) => (prev === "stress" ? "none" : "stress"));
-                    }}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium",
-                      analysisMode === "stress"
-                        ? "bg-warning text-warning-foreground"
-                        : "bg-accent text-accent-foreground hover:bg-accent/80",
-                    )}
-                  >
-                    <ActivityIcon className="size-3.5" />
-                    {gt`Stress test`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={togglePathTrace}
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium",
-                      pathTrace
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-accent text-accent-foreground hover:bg-accent/80",
-                    )}
-                  >
-                    <ApertureIcon className="size-3" />
-                    {gt`Photo`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSoundEnabled((prev) => !prev)}
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium",
-                      soundEnabled
-                        ? "bg-primary/15 text-primary"
-                        : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                    )}
-                  >
-                    {soundEnabled ? (
-                      <Volume2Icon className="size-3" />
-                    ) : (
-                      <VolumeXIcon className="size-3" />
-                    )}
-                    {gt`Sound`}
-                  </button>
-                  {movingParts.length > 3 ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllCallouts((prev) => !prev)}
-                      className={cn(
-                        "inline-flex items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium",
-                        showAllCallouts
-                          ? "bg-primary/15 text-primary"
-                          : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                      )}
-                    >
-                      <TagIcon className="size-3" />
-                      {showAllCallouts ? gt`Key labels` : gt`All labels`}
-                    </button>
-                  ) : null}
-                </div>
-
-                <div className="flex items-center gap-0.5 rounded-md border border-border bg-background p-0.5 text-2xs">
-                  <button
-                    type="button"
-                    onClick={() => setTryScene("studio")}
-                    className={cn(
-                      "rounded px-1.5 py-0.5 font-medium",
-                      tryScene === "studio"
-                        ? "bg-accent text-accent-foreground"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {gt`Studio`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTryScene("workbench")}
-                    className={cn(
-                      "rounded px-1.5 py-0.5 font-medium",
-                      tryScene === "workbench"
-                        ? "bg-accent text-accent-foreground"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {gt`Workbench`}
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  className="rounded-md px-2 py-1 hover:bg-accent"
-                  onClick={() => {
-                    setPlayingMotion(false);
-                    setSpinningPartIds(new Set());
-                    setPoweredOffPartIds(new Set());
-                    setMotionValues({});
-                    setAnalysisMode("none");
-                    triggerCameraPreset("iso");
-                  }}
-                >
-                  {gt`Reset`}
-                </button>
-              </div>
-
-              {analysisMode === "overhang" ? (
-                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2 text-2xs text-muted-foreground">
-                  <select
-                    value={stressPartId ?? ""}
-                    onChange={(event) => setStressPartId(event.target.value || null)}
-                    aria-label={gt`Part to inspect overhangs`}
-                    className="rounded border border-border bg-background px-1.5 py-0.5 text-foreground"
-                  >
-                    <option value="">{gt`All parts`}</option>
-                    {spec.parts.map((part) => (
-                      <option key={part.id} value={part.id}>
-                        {part.name}
-                      </option>
-                    ))}
-                  </select>
-                  {overhangSummary ? (
-                    <span
-                      className={cn(
-                        "font-mono",
-                        overhangSummary.needsSupports ? "text-warning" : "text-success",
-                      )}
-                    >
-                      {overhangSummary.needsSupports
-                        ? gt`>45°: ${{ warn: overhangSummary.overhangPercent }}% · >60°: ${{ steep: overhangSummary.steepOverhangPercent }}% · Supports recommended`
-                        : gt`>45°: ${{ warn: overhangSummary.overhangPercent }}% · >60°: ${{ steep: overhangSummary.steepOverhangPercent }}% · Self-supporting`}
-                    </span>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => triggerCameraPreset("under")}
-                    className="rounded border border-border bg-background px-2 py-0.5 text-foreground hover:bg-accent"
-                  >
-                    {gt`Inspect underside`}
-                  </button>
-                </div>
-              ) : null}
-
-              {analysisMode === "thickness" ? (
-                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2 text-2xs text-muted-foreground">
-                  <select
-                    value={stressPartId ?? ""}
-                    onChange={(event) => setStressPartId(event.target.value || null)}
-                    aria-label={gt`Part to inspect wall thickness`}
-                    className="rounded border border-border bg-background px-1.5 py-0.5 text-foreground"
-                  >
-                    <option value="">{gt`All parts`}</option>
-                    {spec.parts.map((part) => (
-                      <option key={part.id} value={part.id}>
-                        {part.name}
-                      </option>
-                    ))}
-                  </select>
-                  {thicknessSummary ? (
-                    <span
-                      className={cn(
-                        "font-mono",
-                        thicknessSummary.passed ? "text-success" : "text-warning",
-                      )}
-                    >
-                      {thicknessSummary.passed
-                        ? gt`Min ${{ min: thicknessSummary.minThicknessMm }}mm · Median ${{ med: thicknessSummary.medianThicknessMm }}mm · Thin (<1.2mm): ${{ thin: thicknessSummary.thinAreaPercent }}% · Printable`
-                        : gt`Min ${{ min: thicknessSummary.minThicknessMm }}mm · Median ${{ med: thicknessSummary.medianThicknessMm }}mm · Thin (<1.2mm): ${{ thin: thicknessSummary.thinAreaPercent }}% · Reinforce thin walls`}
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {analysisMode === "clearance" && clearanceReport ? (
-                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2 text-2xs text-muted-foreground">
-                  <span
-                    className={cn(
-                      "font-mono",
-                      clearanceReport.passed ? "text-success" : "text-warning",
-                    )}
-                  >
-                    {clearanceReport.minGapMm !== null
-                      ? gt`Min gap ${{ gap: clearanceReport.minGapMm }}mm · Interferences: ${{ inter: clearanceReport.interferenceCount }} · Fused (<0.14mm): ${{ fused: clearanceReport.fusedCount }} · Running fit: ${{ run: clearanceReport.runningFitCount }}`
-                      : gt`No adjacent mating parts within 2.0mm`}
-                  </span>
-                </div>
-              ) : null}
-
-              {analysisMode === "stress" ? (
-                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2 text-2xs text-muted-foreground">
-                  <select
-                    value={stressPartId ?? ""}
-                    onChange={(event) => setStressPartId(event.target.value || null)}
-                    aria-label={gt`Part to stress test`}
-                    className="rounded border border-border bg-background px-1.5 py-0.5 text-foreground"
-                  >
-                    <option value="">{gt`All parts`}</option>
-                    {spec.parts.map((part) => (
-                      <option key={part.id} value={part.id}>
-                        {part.name}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={stressDirection}
-                    onChange={(event) =>
-                      setStressDirection(event.target.value as StressLoadDirection)
-                    }
-                    aria-label={gt`Load direction`}
-                    className="rounded border border-border bg-background px-1.5 py-0.5 text-foreground"
-                  >
-                    <option value="down">{gt`Downward load`}</option>
-                    <option value="side">{gt`Side load`}</option>
-                    <option value="pull">{gt`Pull load`}</option>
-                    <option value="twist">{gt`Twist / torque`}</option>
-                  </select>
-                  <span>{gt`${{ newtons: stressLoadNewtons }}N`}</span>
-                  <input
-                    type="range"
-                    min={5}
-                    max={200}
-                    step={5}
-                    value={stressLoadNewtons}
-                    onChange={(event) => setStressLoadNewtons(Number(event.target.value))}
-                    aria-label={gt`Stress test load in Newtons`}
-                    className="w-24 accent-primary"
-                  />
-                  {stressSummary ? (
-                    <span className="font-mono text-warning">
-                      {gt`Peak ${{ mpa: stressSummary.maxStressMpa }} MPa · Defl ${{ mm: stressSummary.maxDeflectionMm }}mm · SF ${{ sf: stressSummary.safetyFactor }}x`}
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {movingParts.length > 0 ? (
-                <details>
-                  <summary className="cursor-pointer text-center text-2xs text-muted-foreground">
-                    {gt`Drag hinges, press buttons, or spin wheels directly in 3D`}
-                  </summary>
-                  <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-border pt-2">
-                    {movingParts.map((part) => {
-                      const motion = part.motion!;
-                      const label = motion.label ?? part.name;
-                      const value = motionValues[part.id] ?? 0;
-                      if (motion.type === "hinge") {
-                        return (
-                          <label
-                            key={part.id}
-                            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-2xs text-foreground"
-                          >
-                            <span>{label}</span>
-                            <input
-                              type="range"
-                              min={0}
-                              max={1}
-                              step={0.02}
-                              value={value}
-                              onChange={(event) =>
-                                setMotionValue(part.id, Number(event.target.value))
-                              }
-                              className="w-20 accent-primary"
-                            />
-                          </label>
-                        );
-                      }
-                      return (
-                        <button
-                          key={part.id}
-                          type="button"
-                          onClick={() => triggerPartMotion(part.id)}
-                          className="rounded-md border border-border bg-background px-2 py-1 text-2xs text-foreground hover:bg-accent"
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </details>
-              ) : null}
-
-              {analysisMode === "stress" ? (
-                <div className="text-3xs text-muted-foreground">
-                  {gt`Early analytical estimate only (single-part, no infill or impact modeling). Physically test any load-bearing part.`}
-                </div>
-              ) : null}
-            </div>
+            <Build3DTryControls
+              spec={spec}
+              playing={playingMotion}
+              onPlayingChange={setPlayingMotion}
+              onRestart={() => {
+                setPlayingMotion(false);
+                setSpinningPartIds(new Set());
+                setPoweredOffPartIds(new Set());
+                setMotionValues({});
+                setMovedPartId(null);
+                setAnalysisMode("none");
+                triggerCameraPreset("iso");
+              }}
+              soundEnabled={soundEnabled}
+              onSoundEnabledChange={setSoundEnabled}
+              onRequestChange={() => {
+                selectTab("editor");
+                setToolMode("change");
+              }}
+              scene={tryScene}
+              onSceneChange={setTryScene}
+              showAllLabels={showAllCallouts}
+              onShowAllLabelsChange={setShowAllCallouts}
+              pathTrace={pathTrace}
+              onTogglePathTrace={togglePathTrace}
+              movedPartId={movedPartId}
+              motionReadoutRef={motionReadoutRef}
+              motionValues={motionValues}
+              onSetMotionValue={movePart}
+              onTriggerPartMotion={operatePart}
+              analysisMode={analysisMode}
+              onAnalysisModeChange={(mode) => {
+                setPathTrace(false);
+                setAnalysisMode(mode);
+              }}
+              onInspectUnderside={() => triggerCameraPreset("under")}
+              analysisPartId={stressPartId}
+              onAnalysisPartIdChange={setStressPartId}
+              overhangSummary={overhangSummary}
+              thicknessSummary={thicknessSummary}
+              clearanceReport={clearanceReport}
+              stressSummary={stressSummary}
+              stressDirection={stressDirection}
+              onStressDirectionChange={setStressDirection}
+              stressLoadNewtons={stressLoadNewtons}
+              onStressLoadNewtonsChange={setStressLoadNewtons}
+            />
           )}
         </div>
       )}

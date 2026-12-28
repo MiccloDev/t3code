@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -37,6 +38,7 @@ const testLayer = (htmlRender: Layer.Layer<HtmlRender.HtmlRender>) =>
     Layer.provide(htmlRender),
     Layer.provide(McpProviderSessions.layer),
     Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+    Layer.provide(NodeServices.layer),
   );
 
 describe("build3d_preview MCP tool", () => {
@@ -108,7 +110,7 @@ describe("build3d_preview MCP tool", () => {
   );
 
   it.effect(
-    "compiles programmatic t3-cad scripts with Manifold-3D and returns exact metrics + Section A-A cutaway PNG",
+    "compiles t3-cad scripts with Manifold-3D and OpenCASCADE and returns exact metrics + Section A-A cutaway PNG",
     () => {
       let capturedHtml = "";
       return Effect.gen(function* () {
@@ -116,12 +118,14 @@ describe("build3d_preview MCP tool", () => {
         const cadScript = `
         const body = cad.shell(cad.roundedBox([50, 36, 24], 4), 2.5, "front").alignBottom(0);
         const dial = cad.knurledCylinder(8, 6, 12, 0.9);
+        const foot = cad.brep.cylinder(6, 4, { axis: "y", fillet: 1 });
         return {
           title: "CAD Enclosure",
           fabrication: "assembly",
           parts: [
             { id: "body", name: "Housing", solid: body, color: "#efe1be", fabrication: "3d-print" },
             { id: "dial", name: "Dial", solid: dial, pos: [27, 18, 0], rot: [0, 0, 90], color: "#f26934", fabrication: "3d-print" },
+            { id: "foot", name: "Foot", solid: foot, pos: [0, -2, 0], color: "#232a30", fabrication: "3d-print" },
           ],
         };
       `;
@@ -141,7 +145,8 @@ describe("build3d_preview MCP tool", () => {
         assert.isDefined(textBlock);
         const parsed = JSON.parse(textBlock.type === "text" ? textBlock.text : "{}");
         assert.equal(parsed.ok, true);
-        assert.equal(parsed.summary.partCount, 2);
+        assert.equal(parsed.summary.partCount, 3);
+        assert.isTrue(parsed.summary.usedBrep);
         assert.isTrue(parsed.summary.estimatedPlaGrams > 1);
         assert.isTrue(parsed.summary.totalMassGrams > 1);
         assert.isTrue(parsed.summary.totalTriangles > 100);

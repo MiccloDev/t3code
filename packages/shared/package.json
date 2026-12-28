@@ -719,13 +719,25 @@
       "types": "./src/build3dAnalysis.ts",
       "import": "./src/build3dAnalysis.ts"
     },
+    "./build3dDrawing": {
+      "types": "./src/build3dDrawing.ts",
+      "import": "./src/build3dDrawing.ts"
+    },
     "./build3dGcode": {
       "types": "./src/build3dGcode.ts",
       "import": "./src/build3dGcode.ts"
     },
+    "./build3dMesh": {
+      "types": "./src/build3dMesh.ts",
+      "import": "./src/build3dMesh.ts"
+    },
     "./build3dOcct": {
       "types": "./src/build3dOcct.ts",
       "import": "./src/build3dOcct.ts"
+    },
+    "./build3dAssembly": {
+      "types": "./src/build3dAssembly.ts",
+      "import": "./src/build3dAssembly.ts"
     }
   },
   "scripts": {
@@ -733,6 +745,7 @@
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
   "dependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
     "@t3tools/contracts": "workspace:*",
@@ -748,6 +761,7 @@
     "micromark-util-character": "catalog:",
     "micromark-util-decode-string": "catalog:",
     "property-information": "^7.2.0",
+    "quickjs-emscripten-core": "^0.32.0",
     "rehype-raw": "catalog:",
     "rehype-sanitize": "catalog:",
     "remark-breaks": "catalog:",

@@ -41,7 +41,7 @@ after revocation crosses that boundary.
 | Webhook sender                                                                                   | A task's webhook URL, plus its signing secret when the task requires one | Start that one task's run with content of its choosing. Nothing in the request is trusted beyond the signature check.                                                                                                    |
 | T3 Connect relay                                                                                 | Environment link                                                         | Trusted broker for mint requests. It never sees environment session tokens. With `requireConnectDeviceApproval` on, a new device key also needs approval from someone with `access:write`.                               |
 | Managed policy                                                                                   | Admin-deployed file, read at startup                                     | Ceilings and locks the server enforces for every client.                                                                                                                                                                 |
-| Preview pages, HTML renders, file previews, agent output                                         | Rendered by clients                                                      | Untrusted content. It must never run script in the app's origin or reach Electron IPC or Node.                                                                                                                           |
+| Preview pages, HTML renders, file previews, 3D Build scripts, agent output                       | Rendered by clients                                                      | Untrusted content. It must never run script in the app's origin or reach Electron IPC or Node.                                                                                                                           |
 
 ## A real finding crosses one of these
 
@@ -139,6 +139,7 @@ after revocation crosses that boundary.
 - Managed policy: [`apps/server/src/policy`](apps/server/src/policy)
 - T3 Connect: [`cloud/CloudLink.ts`](apps/server/src/cloud/CloudLink.ts), [`EnvironmentConnector.ts`](infra/relay/src/environments/EnvironmentConnector.ts)
 - Desktop preview isolation: [`preview/WebviewPreferences.ts`](apps/desktop/src/preview/WebviewPreferences.ts)
+- 3D Build scripts, in the web client and on the server: [`build3dSandbox.ts`](packages/shared/src/build3dSandbox.ts)
 
 ## How to audit and triage
 

@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import {
-  analyzeAssemblyClearances,
-  computeAssemblyMassProperties,
-  generateBuild3DBlueprintSvg,
-} from "./build3dAnalysis.ts";
+import { analyzeAssemblyClearances, computeAssemblyMassProperties } from "./build3dAnalysis.ts";
+import { generateBuild3DBlueprintSvg } from "./build3dDrawing.ts";
 import { generateBuild3DGcode } from "./build3dGcode.ts";
 import { executeCadScriptWithManifold, sliceAssemblyLayerToolpaths } from "./build3dManifold.ts";
 import { executeCadScriptWithBrepSupport, exportBuild3DToAnalyticSTEP } from "./build3dOcct.ts";
@@ -64,14 +61,13 @@ describe("Pass 7 CAD kernel, engineering analysis, blueprint SVG, and OpenCASCAD
     expect(baseLid!.minGapMm).toBeGreaterThanOrEqual(0.2);
     expect(baseLid!.minGapMm).toBeLessThanOrEqual(0.6);
 
-    // ISO A3 2D technical drawing SVG with hidden-line polygons, Section A-A cutaway, Ø callout & BOM
+    // ISO A3 2D technical drawing SVG with Section A-A cutaway, Ø callout & BOM
     const svg = generateBuild3DBlueprintSvg(res.spec!, meshesById, mass);
     expect(svg).toContain("<svg");
     expect(svg).toContain("FRONT VIEW (+Z)");
     expect(svg).toContain("SECTION A-A CUTAWAY");
     expect(svg).toContain("A-A");
     expect(svg).toContain("Ø");
-    expect(svg).toContain("<polygon");
     expect(svg).toContain("BILL OF MATERIALS");
     expect(svg).toContain("Hardware Sketch Assembly");
 

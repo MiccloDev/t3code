@@ -126,6 +126,7 @@ overrides:
   "@react-navigation/native-stack": 7.21.0
   dbus-next: 0.10.2
   node-pty: 1.2.0-beta.15
+  replicad-opencascadejs: 1.2.1
   "@vitest/browser": 5.1.1
   react-native-gesture-handler: 3.5.0
   react-native-reanimated: 4.8.0
@@ -316,6 +317,9 @@ patchedDependencies:
   # the files it imports. Config files are now loaded on every run. The cache also re-added each
   # package import on every warm run and grew without bound.
   knip@6.34.0: patches/knip@6.34.0.patch
+  # The desktop content security policy forbids building code from strings, which the WebAssembly
+  # bindings did for every OpenCASCADE call. These are what Emscripten emits without it.
+  replicad-opencascadejs@1.2.1: patches/replicad-opencascadejs@1.2.1.patch
   # The v2 SSE reader rescanned its whole buffer on every chunk, so one large OpenCode event
   # (tens of MB) blocked the server's event loop for seconds; it now scans only new text.
   "@opencode-ai/sdk@1.15.13": patches/@opencode-ai__sdk@1.15.13.patch

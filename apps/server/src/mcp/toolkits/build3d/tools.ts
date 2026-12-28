@@ -2,34 +2,9 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import * as Build3DPreview from "../../../build3d/Build3DPreview.ts";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-
-const DiagnosticSchema = Schema.Struct({
-  severity: Schema.Literals(["error", "warning", "info"]),
-  code: Schema.String,
-  partIds: Schema.Array(Schema.String),
-  message: Schema.String,
-});
-
-const SummarySchema = Schema.Struct({
-  partCount: Schema.Int,
-  printableCount: Schema.Int,
-  hardwareCount: Schema.Int,
-  widthMm: Schema.Number,
-  heightMm: Schema.Number,
-  depthMm: Schema.Number,
-  minY: Schema.Number,
-  fitsStandardBed: Schema.Boolean,
-  estimatedPlaGrams: Schema.optional(Schema.Number),
-  totalMassGrams: Schema.optional(Schema.Number),
-  stable: Schema.optional(Schema.Boolean),
-  stabilityMarginMm: Schema.optional(Schema.Number),
-  minClearanceMm: Schema.optional(Schema.NullOr(Schema.Number)),
-  fusedCount: Schema.optional(Schema.Int),
-  usedBrep: Schema.optional(Schema.Boolean),
-  totalTriangles: Schema.optional(Schema.Int),
-});
 
 export const Build3DPreviewTool = Tool.make("build3d_preview", {
   description:
@@ -54,11 +29,7 @@ export const Build3DPreviewTool = Tool.make("build3d_preview", {
     ),
   }),
   success: Schema.Struct({
-    ok: Schema.Boolean,
-    parseError: Schema.NullOr(Schema.String),
-    summary: Schema.NullOr(SummarySchema),
-    diagnostics: Schema.Array(DiagnosticSchema),
-    previewNote: Schema.optional(Schema.String),
+    ...Build3DPreview.Build3DPreviewReport.fields,
     screenshot: Schema.optional(
       Schema.Struct({
         mimeType: Schema.Literal("image/png"),
@@ -69,7 +40,11 @@ export const Build3DPreviewTool = Tool.make("build3d_preview", {
     ),
   }),
   failure: OrchestratorMcpFailure,
-  dependencies: [McpInvocationContext.McpInvocationContext, HtmlRender.HtmlRender],
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    Build3DPreview.Build3DPreview,
+    HtmlRender.HtmlRender,
+  ],
 })
   .annotate(Tool.Title, "Validate & Preview 3D Build")
   .annotate(Tool.Readonly, true)

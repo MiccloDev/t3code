@@ -1,6 +1,6 @@
 import {
   extractCadScriptMetadata,
-  parseBuild3DSpec,
+  parsePartialBuild3DSpec,
   validateBuild3DSpec,
   type Build3DSpec,
 } from "@t3tools/shared/build3d";
@@ -280,7 +280,7 @@ export function Build3DCodeBlock(props: Build3DCodeBlockProps) {
   const isCad = language === "t3-cad";
   const cadMeta = useMemo(() => (isCad ? extractCadScriptMetadata(code) : null), [isCad, code]);
   const cadParts = useMemo(() => (isCad ? extractCadPartsSummary(code) : []), [isCad, code]);
-  const spec = useMemo(() => (isCad ? null : parseBuild3DSpec(code)), [isCad, code]);
+  const spec = useMemo(() => (isCad ? null : parsePartialBuild3DSpec(code)), [isCad, code]);
   const validation = useMemo(() => (spec ? validateBuild3DSpec(spec) : null), [spec]);
 
   const secondaryColor = themeColorWithAlpha(textStyle.codeColor, 0.65);

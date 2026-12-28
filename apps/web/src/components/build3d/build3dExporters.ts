@@ -1,13 +1,9 @@
-import {
-  generateBuild3DBlueprintSvg,
-  type AssemblyMassProperties,
-} from "@t3tools/shared/build3dAnalysis";
+import type { AssemblyMassProperties } from "@t3tools/shared/build3dAnalysis";
+import { generateBuild3DBlueprintSvg } from "@t3tools/shared/build3dDrawing";
 import { generateBuild3DGcode, type GeneratedGcodeResult } from "@t3tools/shared/build3dGcode";
 import type { CompiledManifoldMesh } from "@t3tools/shared/build3dManifold";
-import { exportBuild3DToAnalyticSTEP } from "@t3tools/shared/build3dOcct";
 import JSZip from "jszip";
 import manifoldWasmUrl from "manifold-3d/manifold.wasm?url";
-import occtWasmUrl from "replicad-opencascadejs/wasm?url";
 import * as THREE from "three";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import { STLExporter } from "three/examples/jsm/exporters/STLExporter.js";
@@ -20,6 +16,7 @@ import {
   type Build3DPart,
   type Build3DSpec,
 } from "./build3dSchema";
+import { runBuild3DTask } from "./build3dWorkerClient";
 
 // Proper right-handed rotation (+90° around X: (x, y, z) -> (x, -z, y)) converts Three.js Y-up
 // to Z-up (Bambu Studio / PrusaSlicer / OrcaSlicer) while preserving outward triangle winding.
@@ -764,17 +761,10 @@ export async function exportBuild3DToAnalyticSTEPAsync(
   },
 ): Promise<{ filename: string; blob: Blob; analytic: boolean }> {
   try {
-    const res = await exportBuild3DToAnalyticSTEP(
-      {
-        spec,
-        cadScript: options?.cadScript,
-        paramOverrides: options?.paramOverrides,
-      },
-      {
-        occtWasmUrl,
-        loadOcctModules: () => Promise.all([import("replicad-opencascadejs"), import("replicad")]),
-      },
-    );
+    const res = await runBuild3DTask({
+      kind: "step",
+      input: { spec, cadScript: options?.cadScript, paramOverrides: options?.paramOverrides },
+    });
     if (res.stepText.includes("ISO-10303-21;") && res.analyticShapeCount > 0) {
       return {
         filename: `${slugify(spec.title)}-analytic.step`,

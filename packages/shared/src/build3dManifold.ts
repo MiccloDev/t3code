@@ -11,6 +11,7 @@ import {
   parseBuild3DDisplay,
   parseBuild3DGuide,
   parseBuild3DMotion,
+  parseBuild3DStress,
   resolveSpecWorldTransforms,
   validateBuild3DSpec,
   type Aabb3,
@@ -18,13 +19,14 @@ import {
   type Build3DFabrication,
   type Build3DLabelFace,
   type Build3DMaterialKind,
+  type Build3DMotion,
   type Build3DOverlapBox,
   type Build3DPart,
   type Build3DPartFabrication,
   type Build3DSpec,
-  type Build3DStressHint,
   type Build3DValidationReport,
 } from "./build3d.ts";
+import { runCadScript, type CadHandleClass } from "./build3dSandbox.ts";
 
 export interface CompiledManifoldMesh {
   readonly positions: Float32Array;
@@ -60,6 +62,8 @@ export interface CompiledBuild3DResult {
 }
 
 const MAX_CAD_OPS = 3600;
+const MAX_PART_TRIANGLES = 500_000;
+const MAX_ROUND_SEGMENTS = 512;
 const DEG_TO_RAD = Math.PI / 180;
 
 let manifoldPromise: Promise<ManifoldToplevel> | null = null;
@@ -68,15 +72,21 @@ let manifoldPromise: Promise<ManifoldToplevel> | null = null;
  * Lazily initializes the Manifold-3D C++ WASM kernel once per runtime.
  * In browser builds, pass `wasmUrl` (from `import wasmUrl from "manifold-3d/manifold.wasm?url"`).
  */
-function initManifoldKernel(options?: {
+export function initManifoldKernel(options?: {
   readonly wasmUrl?: string | undefined;
 }): Promise<ManifoldToplevel> {
   if (!manifoldPromise) {
     const config = options?.wasmUrl ? { locateFile: () => options.wasmUrl! } : undefined;
-    manifoldPromise = Module(config).then((wasm) => {
-      wasm.setup();
-      return wasm;
-    });
+    manifoldPromise = Module(config).then(
+      (wasm) => {
+        wasm.setup();
+        return wasm;
+      },
+      (error: unknown) => {
+        manifoldPromise = null;
+        throw error;
+      },
+    );
   }
   return manifoldPromise;
 }
@@ -130,10 +140,18 @@ class ManifoldScope {
   }
 }
 
+function assertTriangleBudget(triangles: number): void {
+  if (triangles <= MAX_PART_TRIANGLES) return;
+  throw new Error(
+    `A part has ${triangles.toLocaleString("en-US")} triangles; the limit is ${MAX_PART_TRIANGLES.toLocaleString("en-US")}. Use fewer segments or less smoothing.`,
+  );
+}
+
 /**
  * Extracts a compact indexed triangle mesh from a C++ Manifold solid.
  */
 function extractManifoldMesh(solid: Manifold): CompiledManifoldMesh {
+  assertTriangleBudget(solid.numTri());
   const raw = solid.getMesh();
   const numVert = raw.numVert;
   const numProp = raw.numProp;
@@ -157,121 +175,6 @@ function extractManifoldMesh(solid: Manifold): CompiledManifoldMesh {
       min: [box.min[0], box.min[1], box.min[2]],
       max: [box.max[0], box.max[1], box.max[2]],
     },
-  };
-}
-
-/**
- * Slices a raw watertight mesh cleanly along a plane in C++ Manifold, producing a watertight
- * solid mesh with automatically capped cut faces in that part's own geometry!
- */
-export async function sliceMeshWithManifold(
-  mesh: CompiledManifoldMesh,
-  normal: readonly [number, number, number],
-  offset: number,
-  options?: { readonly wasmUrl?: string | undefined },
-): Promise<CompiledManifoldMesh | null> {
-  const wasm = await initManifoldKernel(options);
-  const scope = new ManifoldScope(wasm);
-  try {
-    const solid = scope.trackM(
-      new wasm.Manifold(
-        new wasm.Mesh({
-          numProp: 3,
-          vertProperties: mesh.positions,
-          triVerts: mesh.indices,
-        }),
-      ),
-    );
-    const trimmed = scope.trackM(solid.trimByPlane([normal[0], normal[1], normal[2]], offset));
-    if (trimmed.isEmpty()) return null;
-    return extractManifoldMesh(trimmed);
-  } catch {
-    return null;
-  } finally {
-    scope.dispose();
-  }
-}
-
-export interface SlicedManifoldPart {
-  readonly body: CompiledManifoldMesh;
-  readonly capPositions: Float32Array;
-  readonly capIndices: Uint32Array;
-}
-
-/**
- * Slices a raw watertight mesh along a plane in C++ Manifold and separates the newly generated
- * planar cut-face triangles (`capPositions`/`capIndices`) from exterior faces (`body`) so the
- * viewport can render distinct machined cut-face shading with zero z-fighting.
- */
-export async function sliceMeshWithManifoldSplit(
-  mesh: CompiledManifoldMesh,
-  normal: readonly [number, number, number],
-  offset: number,
-  options?: { readonly wasmUrl?: string | undefined },
-): Promise<SlicedManifoldPart | null> {
-  const sliced = await sliceMeshWithManifold(mesh, normal, offset, options);
-  if (!sliced) return null;
-
-  const nl = Math.hypot(normal[0], normal[1], normal[2]) || 1;
-  const nx = normal[0] / nl;
-  const ny = normal[1] / nl;
-  const nz = normal[2] / nl;
-  const normOffset = offset / nl;
-
-  const pos = sliced.positions;
-  const idx = sliced.indices;
-  const bodyIndices: number[] = [];
-  const capIndices: number[] = [];
-
-  for (let t = 0; t < idx.length; t += 3) {
-    const i0 = idx[t]!;
-    const i1 = idx[t + 1]!;
-    const i2 = idx[t + 2]!;
-    const ax = pos[i0 * 3]!;
-    const ay = pos[i0 * 3 + 1]!;
-    const az = pos[i0 * 3 + 2]!;
-    const bx = pos[i1 * 3]!;
-    const by = pos[i1 * 3 + 1]!;
-    const bz = pos[i1 * 3 + 2]!;
-    const cx = pos[i2 * 3]!;
-    const cy = pos[i2 * 3 + 1]!;
-    const cz = pos[i2 * 3 + 2]!;
-
-    const d0 = Math.abs(ax * nx + ay * ny + az * nz - normOffset);
-    const d1 = Math.abs(bx * nx + by * ny + bz * nz - normOffset);
-    const d2 = Math.abs(cx * nx + cy * ny + cz * nz - normOffset);
-
-    let isCap = false;
-    if (d0 < 0.06 && d1 < 0.06 && d2 < 0.06) {
-      const ux = bx - ax;
-      const uy = by - ay;
-      const uz = bz - az;
-      const vx = cx - ax;
-      const vy = cy - ay;
-      const vz = cz - az;
-      const tnx = uy * vz - uz * vy;
-      const tny = uz * vx - ux * vz;
-      const tnz = ux * vy - uy * vx;
-      const tl = Math.hypot(tnx, tny, tnz);
-      if (tl > 1e-8 && (tnx * nx + tny * ny + tnz * nz) / tl < -0.96) {
-        isCap = true;
-      }
-    }
-
-    if (isCap) {
-      capIndices.push(i0, i1, i2);
-    } else {
-      bodyIndices.push(i0, i1, i2);
-    }
-  }
-
-  return {
-    body: {
-      ...sliced,
-      indices: new Uint32Array(bodyIndices),
-    },
-    capPositions: sliced.positions,
-    capIndices: new Uint32Array(capIndices),
   };
 }
 
@@ -482,6 +385,20 @@ export async function sliceAssemblyLayerContours(
   return result.outerLoops;
 }
 
+/** Fills an outline an agent drew. Manifold takes one listed clockwise for a hole and leaves it empty. */
+function outlineCS(
+  scope: ManifoldScope,
+  outline: ReadonlyArray<readonly [number, number]>,
+): CrossSection {
+  const doubledArea = outline.reduce((sum, [x, y], index) => {
+    const [nextX, nextY] = outline[(index + 1) % outline.length]!;
+    return sum + x * nextY - nextX * y;
+  }, 0);
+  const contour: SimplePolygon = outline.map(([x, y]) => [x, y]);
+  if (doubledArea < 0) contour.reverse();
+  return scope.trackCS(new scope.wasm.CrossSection([contour]));
+}
+
 function makeRoundedRectCS(
   scope: ManifoldScope,
   w: number,
@@ -536,7 +453,7 @@ function makeRoundedPlateManifold(
   bevel: number,
   holes?: ReadonlyArray<ReadonlyArray<readonly [number, number]>>,
 ): Manifold {
-  const { Manifold: M, CrossSection: CS } = scope.wasm;
+  const { Manifold: M } = scope.wasm;
   const safeBevel = Math.min(Math.max(0, bevel), Math.min(w, h, d) * 0.36);
 
   let body: Manifold;
@@ -571,8 +488,7 @@ function makeRoundedPlateManifold(
     const holeSolids: Manifold[] = [];
     for (const holePts of holes) {
       if (holePts.length < 3) continue;
-      const poly: SimplePolygon = holePts.map(([x, y]) => [x, y]);
-      const hcs = scope.trackCS(new CS([poly]));
+      const hcs = outlineCS(scope, holePts);
       if (!hcs.isEmpty()) {
         holeSolids.push(scope.trackM(hcs.extrude(d + 4, 0, 0, 1, true)));
       }
@@ -671,7 +587,7 @@ function makeTorusManifold(
   const R = Math.max(r + 0.1, majorR);
   const circle = scope.trackCS(CS.circle(r, 24));
   const shifted = scope.trackCS(circle.translate([R, 0]));
-  return scope.trackM(shifted.revolve(segments));
+  return scope.trackM(shifted.revolve(Math.min(MAX_ROUND_SEGMENTS, segments)));
 }
 
 function makeCapsuleYManifold(scope: ManifoldScope, radius: number, height: number): Manifold {
@@ -693,7 +609,6 @@ function makeLatheYManifold(
   degrees = 360,
   segments = 48,
 ): Manifold {
-  const { CrossSection: CS } = scope.wasm;
   const poly: SimplePolygon = [];
   const first = profile[0]!;
   if (first[0] > 0.01) poly.push([0, first[1]]);
@@ -708,9 +623,11 @@ function makeLatheYManifold(
     maxY = Math.max(maxY, y);
   }
   const cy = (minY + maxY) / 2;
-  const centered: SimplePolygon = poly.map(([r, y]) => [r, y - cy]);
-  const cs = scope.trackCS(new CS([centered]));
-  const revolvedZ = scope.trackM(cs.revolve(segments, degrees));
+  const cs = outlineCS(
+    scope,
+    poly.map(([r, y]) => [r, y - cy]),
+  );
+  const revolvedZ = scope.trackM(cs.revolve(Math.min(MAX_ROUND_SEGMENTS, segments), degrees));
   return scope.trackM(revolvedZ.rotate([-90, 0, 0]));
 }
 
@@ -726,7 +643,6 @@ function makeExtrudePolygonManifold(
     readonly divisions?: number | undefined;
   },
 ): Manifold {
-  const { CrossSection: CS } = scope.wasm;
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
@@ -740,14 +656,18 @@ function makeExtrudePolygonManifold(
   const cx = options?.centerXy === false ? 0 : (minX + maxX) / 2;
   const cy = options?.centerXy === false ? 0 : (minY + maxY) / 2;
 
-  const outerPoly: SimplePolygon = points.map(([x, y]) => [x - cx, y - cy]);
-  let cs = scope.trackCS(new CS([outerPoly]));
+  let cs = outlineCS(
+    scope,
+    points.map(([x, y]) => [x - cx, y - cy]),
+  );
 
   if (options?.holes) {
     for (const hole of options.holes) {
       if (hole.length < 3) continue;
-      const hPoly: SimplePolygon = hole.map(([x, y]) => [x - cx, y - cy]);
-      const hcs = scope.trackCS(new CS([hPoly]));
+      const hcs = outlineCS(
+        scope,
+        hole.map(([x, y]) => [x - cx, y - cy]),
+      );
       if (!hcs.isEmpty()) {
         cs = scope.trackCS(cs.subtract(hcs));
       }
@@ -924,9 +844,9 @@ export async function compileDeclarativeSpecWithManifold(
   spec: Build3DSpec,
   options?: { readonly wasmUrl?: string | undefined },
 ): Promise<CompiledBuild3DResult> {
-  const wasm = await initManifoldKernel(options);
-  const scope = new ManifoldScope(wasm);
+  let scope: ManifoldScope | undefined;
   try {
+    scope = new ManifoldScope(await initManifoldKernel(options));
     const parts: CompiledBuild3DPart[] = [];
     for (const part of spec.parts) {
       const solid = buildDeclarativePartManifold(scope, part);
@@ -942,7 +862,7 @@ export async function compileDeclarativeSpecWithManifold(
       parts: [],
     };
   } finally {
-    scope.dispose();
+    scope?.dispose();
   }
 }
 
@@ -1019,12 +939,11 @@ class CadSolid {
   }
 
   smooth(minSharpAngle = 45, subdivisions = 2): CadSolid {
+    const splits = Math.max(1, Math.min(4, Math.round(subdivisions)));
+    assertTriangleBudget(this.raw.numTri() * splits * splits);
     const withNormals = this.scope.trackM(this.raw.calculateNormals(minSharpAngle));
     const smoothed = this.scope.trackM(withNormals.smoothByNormals());
-    const refined = this.scope.trackM(
-      smoothed.refine(Math.max(1, Math.min(4, Math.round(subdivisions)))),
-    );
-    return new CadSolid(this.scope, refined);
+    return new CadSolid(this.scope, this.scope.trackM(smoothed.refine(splits)));
   }
 
   alignBottom(y = 0): CadSolid {
@@ -1241,7 +1160,7 @@ function makeLoftYManifold(
   slices: ReadonlyArray<LoftSliceInput>,
   options?: { readonly smooth?: boolean; readonly steps?: number },
 ): Manifold {
-  const { Manifold: M, CrossSection: CS } = scope.wasm;
+  const { Manifold: M } = scope.wasm;
   if (slices.length < 2) {
     throw new Error("cad.loft requires at least 2 slices.");
   }
@@ -1302,8 +1221,7 @@ function makeLoftYManifold(
   const sliceSolids = effectiveSlices.map((s) => {
     let cs: CrossSection;
     if (s.pts && s.pts.length >= 3) {
-      const poly: SimplePolygon = s.pts.map(([x, z]) => [x, z]);
-      cs = scope.trackCS(new CS([poly]));
+      cs = outlineCS(scope, s.pts);
     } else {
       const w = Math.max(0.5, s.w ?? 20);
       const d = Math.max(0.5, s.d ?? w);
@@ -2131,11 +2049,10 @@ class CadSketch {
     return this;
   }
 
-  hole(builder: (s: CadSketch) => void): CadSketch {
-    const inner = new CadSketch(this.scope, 0, 0);
-    builder(inner);
+  /** Scripts pass a function that draws the hole; the sandbox runs it and passes the sketch. */
+  hole(inner: CadSketch): CadSketch {
     if (inner.pts.length >= 3) {
-      this.holes.push(inner.pts);
+      this.holes.push([...inner.pts]);
     }
     return this;
   }
@@ -2170,7 +2087,6 @@ class CadSketch {
       readonly divisions?: number;
     },
   ): CadSolid {
-    const { CrossSection: CS } = this.scope.wasm;
     const pts =
       this.pts.length >= 3
         ? this.pts
@@ -2192,13 +2108,19 @@ class CadSketch {
     }
     const cx = opts?.centerXy === false ? 0 : (minX + maxX) / 2;
     const cy = opts?.centerXy === false ? 0 : (minY + maxY) / 2;
-    let cs = this.scope.trackCS(new CS([pts.map(([x, y]) => [x - cx, y - cy])]));
+    let cs = outlineCS(
+      this.scope,
+      pts.map(([x, y]) => [x - cx, y - cy]),
+    );
     if (Math.abs(this.offsetDelta) > 0.01) {
       cs = this.scope.trackCS(cs.offset(this.offsetDelta, "Round", 2, 12));
     }
     for (const hPts of this.holes) {
       if (hPts.length < 3) continue;
-      const hcs = this.scope.trackCS(new CS([hPts.map(([x, y]) => [x - cx, y - cy])]));
+      const hcs = outlineCS(
+        this.scope,
+        hPts.map(([x, y]) => [x - cx, y - cy]),
+      );
       if (!hcs.isEmpty()) cs = this.scope.trackCS(cs.subtract(hcs));
     }
     const d = Math.max(0.2, depth);
@@ -2369,7 +2291,7 @@ function createCadApi(
   scope: ManifoldScope,
   paramCollector: Map<string, CadParamDefinition>,
   paramOverrides?: Readonly<Record<string, number>>,
-  brepApi?: unknown,
+  brepApi?: Readonly<Record<string, unknown>>,
 ) {
   const { Manifold: M } = scope.wasm;
   const wrap = (m: Manifold) => new CadSolid(scope, m);
@@ -2484,7 +2406,7 @@ function createCadApi(
       ),
 
     sphere: (radius: number, segments = 36) =>
-      wrap(scope.trackM(M.sphere(Math.max(0.1, radius), segments))),
+      wrap(scope.trackM(M.sphere(Math.max(0.1, radius), Math.min(MAX_ROUND_SEGMENTS, segments)))),
 
     torus: (majorR: number, tubeR: number, segments = 44) =>
       wrap(makeTorusManifold(scope, majorR, tubeR, segments)),
@@ -2793,57 +2715,72 @@ function toVec3(
   ];
 }
 
+function relativeTo(
+  point: readonly [number, number, number],
+  origin: readonly [number, number, number],
+): readonly [number, number, number] {
+  return [point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]];
+}
+
+/** Rewrites the points a motion gives in its part's own coordinates for a new part origin. */
+function moveMotionOrigin(
+  motion: Build3DMotion | undefined,
+  origin: readonly [number, number, number],
+  isAttached: boolean,
+): Build3DMotion | undefined {
+  if (!motion) return undefined;
+  const calloutPoint = motion.calloutPoint && relativeTo(motion.calloutPoint, origin);
+  return motion.type === "hinge" && (isAttached || motion.pivotSpace === "local")
+    ? { ...motion, calloutPoint, pivot: relativeTo(motion.pivot, origin) }
+    : { ...motion, calloutPoint };
+}
+
+/** The meshes of the last script that ran, by shape: a slider or an edit changes only a few. */
+let meshesOfLastRun: ReadonlyMap<number, CompiledManifoldMesh> = new Map();
+
 /**
- * Safely executes a programmatic `t3-cad` JavaScript CAD script inside a restricted scope
- * backed by the Manifold-3D C++ WASM kernel, returning compiled watertight meshes and a
- * normalized `Build3DSpec` for Editor, Try it, Build it, DFM checks, and exporters.
+ * Runs a `t3-cad` script in the CAD sandbox against the Manifold-3D WASM kernel, returning compiled
+ * watertight meshes and a normalized `Build3DSpec` for Editor, Try it, Build it, DFM checks, and
+ * exporters. Later runs may return the same mesh objects, so do not change or transfer them.
  */
 export async function executeCadScriptWithManifold(
   scriptSource: string,
   options?: {
     readonly wasmUrl?: string | undefined;
+    readonly loadSandbox?: (() => Promise<WebAssembly.Module>) | undefined;
     readonly paramOverrides?: Readonly<Record<string, number>> | undefined;
-    readonly brepApi?: unknown;
-    readonly extractExternalSolid?:
-      | ((
-          solid: unknown,
-          meta: {
-            readonly id: string;
-            readonly name: string;
-            readonly pos?: readonly [number, number, number] | undefined;
-            readonly rot?: readonly [number, number, number] | undefined;
-          },
-        ) => { readonly mesh: CompiledManifoldMesh } | null)
+    readonly brep?:
+      | {
+          readonly api: Readonly<Record<string, unknown>>;
+          readonly handleClasses: ReadonlyArray<CadHandleClass>;
+          readonly toMesh: (solid: unknown) => CompiledManifoldMesh | null;
+          /** Called for every part made from one of these solids, also when its mesh is reused. */
+          readonly onPart?: (
+            solid: unknown,
+            placing: {
+              readonly name: string;
+              readonly pos?: readonly [number, number, number] | undefined;
+              readonly rot?: readonly [number, number, number] | undefined;
+            },
+          ) => void;
+        }
       | undefined;
   },
 ): Promise<CompiledBuild3DResult> {
-  const wasm = await initManifoldKernel(options);
-  const scope = new ManifoldScope(wasm);
   const paramCollector = new Map<string, CadParamDefinition>();
+  let scope: ManifoldScope | undefined;
   let usedBrep = false;
   try {
-    const cad = createCadApi(scope, paramCollector, options?.paramOverrides, options?.brepApi);
+    scope = new ManifoldScope(await initManifoldKernel(options));
     const cleaned = scriptSource
       .trim()
       .replace(/^```(?:t3-cad|cad|js|javascript)?\s*\n/i, "")
       .replace(/\n?```$/, "");
-
-    const runner = new Function(
-      "cad",
-      "Math",
-      "window",
-      "document",
-      "globalThis",
-      "self",
-      "fetch",
-      "process",
-      "require",
-      "XMLHttpRequest",
-      "WebSocket",
-      `"use strict";\n${cleaned}`,
-    ) as (cadApi: ReturnType<typeof createCadApi>, math: Math) => unknown;
-
-    const output = runner(cad, Math);
+    const { output, shapeIdOf } = await runCadScript(cleaned, {
+      api: createCadApi(scope, paramCollector, options?.paramOverrides, options?.brep?.api),
+      handleClasses: [CadSolid, CadSketch, ...(options?.brep?.handleClasses ?? [])],
+      loadEngine: options?.loadSandbox,
+    });
     if (!output || typeof output !== "object") {
       return {
         ok: false,
@@ -2863,38 +2800,48 @@ export async function executeCadScriptWithManifold(
       };
     }
 
+    const meshes = new Map<number, CompiledManifoldMesh>();
+    const meshOf = (solid: object, build: () => CompiledManifoldMesh | null) => {
+      const shapeId = shapeIdOf(solid);
+      if (shapeId === undefined) return build();
+      const mesh = meshes.get(shapeId) ?? meshesOfLastRun.get(shapeId) ?? build();
+      if (mesh) meshes.set(shapeId, mesh);
+      return mesh;
+    };
     const compiledParts: CompiledBuild3DPart[] = [];
-    const normalizedParts: Build3DPart[] = [];
+    const drawnCentres = new Map<string, readonly [number, number, number]>();
 
     for (let i = 0; i < obj.parts.length; i += 1) {
       const raw = obj.parts[i] as RawCadScriptPart | null;
       if (!raw || typeof raw !== "object") continue;
-      let mesh: CompiledManifoldMesh;
       const partId = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : `part-${i + 1}`;
       const partName =
         typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : `Part ${i + 1}`;
+      const { solid } = raw;
+      const isManifold = solid instanceof CadSolid;
+      let mesh =
+        typeof solid === "object" && solid !== null
+          ? meshOf(solid, () =>
+              isManifold ? extractManifoldMesh(solid.raw) : (options?.brep?.toMesh(solid) ?? null),
+            )
+          : null;
+      if (!mesh) {
+        return {
+          ok: false,
+          error: `Part #${i + 1} ("${partName}") is missing a valid \`solid\` created via \`cad.*\` or \`cad.brep.*\`.`,
+          spec: null,
+          parts: [],
+        };
+      }
       const rawPos = raw.pos ?? raw.position;
       const rawRot = raw.rot ?? raw.rotation;
-      if (raw.solid instanceof CadSolid) {
-        mesh = extractManifoldMesh(raw.solid.raw);
-      } else {
-        const ext =
-          options?.extractExternalSolid?.(raw.solid, {
-            id: partId,
-            name: partName,
-            pos: rawPos !== undefined ? toVec3(rawPos, [0, 0, 0]) : undefined,
-            rot: rawRot !== undefined ? toVec3(rawRot, [0, 0, 0]) : undefined,
-          }) ?? null;
-        if (!ext) {
-          return {
-            ok: false,
-            error: `Part #${i + 1} ("${partName}") is missing a valid \`solid\` created via \`cad.*\` or \`cad.brep.*\`.`,
-            spec: null,
-            parts: [],
-          };
-        }
+      if (!isManifold) {
         usedBrep = true;
-        mesh = ext.mesh;
+        options?.brep?.onPart?.(solid, {
+          name: partName,
+          pos: rawPos !== undefined ? toVec3(rawPos, [0, 0, 0]) : undefined,
+          rot: rawRot !== undefined ? toVec3(rawRot, [0, 0, 0]) : undefined,
+        });
       }
       const size: readonly [number, number, number] = [
         Math.max(0.2, mesh.localBounds.max[0] - mesh.localBounds.min[0]),
@@ -2906,8 +2853,7 @@ export async function executeCadScriptWithManifold(
       if (hasExplicitPos) {
         pos = toVec3(raw.pos ?? raw.position, [0, 0, 0]);
       } else {
-        // Recenter mesh around its geometric center so Explode, Gizmo, and Plate Packing stay centered
-        // while keeping every world vertex coordinate 100% identical!
+        // Explode, Gizmo and Plate Packing need the mesh around its own centre.
         const cx = (mesh.localBounds.min[0] + mesh.localBounds.max[0]) / 2;
         const cy = (mesh.localBounds.min[1] + mesh.localBounds.max[1]) / 2;
         const cz = (mesh.localBounds.min[2] + mesh.localBounds.max[2]) / 2;
@@ -2936,20 +2882,23 @@ export async function executeCadScriptWithManifold(
           };
         }
         pos = [cx, cy, cz];
+        if (!drawnCentres.has(partId)) drawnCentres.set(partId, pos);
       }
       const rotRaw = raw.rot ?? raw.rotation;
       const rot = rotRaw !== undefined ? toVec3(rotRaw, [0, 0, 0]) : undefined;
+      const parentId =
+        typeof raw.parentId === "string" && raw.parentId.trim() ? raw.parentId.trim() : undefined;
+      const motion = parseBuild3DMotion(raw.motion);
       const color =
         typeof raw.color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(raw.color.trim())
           ? raw.color.trim()
           : "#7b8a97";
 
       const part: Build3DPart = {
-        id: typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : `part-${i + 1}`,
-        name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : `Part ${i + 1}`,
+        id: partId,
+        name: partName,
         group: typeof raw.group === "string" && raw.group.trim() ? raw.group.trim() : undefined,
-        parentId:
-          typeof raw.parentId === "string" && raw.parentId.trim() ? raw.parentId.trim() : undefined,
+        parentId,
         fabrication:
           typeof raw.fabrication === "string" &&
           VALID_PART_FABS.has(raw.fabrication as Build3DPartFabrication)
@@ -2984,15 +2933,19 @@ export async function executeCadScriptWithManifold(
             ? (raw.labelFace as Build3DLabelFace)
             : undefined,
         display: parseBuild3DDisplay(raw.display),
-        motion: parseBuild3DMotion(raw.motion),
-        stress:
-          raw.stress && typeof raw.stress === "object"
-            ? (raw.stress as Build3DStressHint)
-            : undefined,
+        motion: hasExplicitPos ? motion : moveMotionOrigin(motion, pos, parentId !== undefined),
+        stress: parseBuild3DStress(raw.stress),
       };
-      normalizedParts.push(part);
       compiledParts.push({ part, mesh });
     }
+
+    // Attached parts are placed from their parent's origin, which is now at its centre.
+    const placedParts = compiledParts.map(({ part, mesh }) => {
+      const origin = part.parentId === undefined ? undefined : drawnCentres.get(part.parentId);
+      return origin
+        ? { part: { ...part, position: relativeTo(part.position, origin) }, mesh }
+        : { part, mesh };
+    });
 
     const buildRaw = parseBuild3DGuide(obj.build);
     const fabRaw = obj.fabrication;
@@ -3010,15 +2963,16 @@ export async function executeCadScriptWithManifold(
         typeof obj.summary === "string" && obj.summary.trim() ? obj.summary.trim() : undefined,
       units: "mm",
       fabrication,
-      parts: normalizedParts,
+      parts: placedParts.map(({ part }) => part),
       build: buildRaw,
     };
 
+    meshesOfLastRun = meshes;
     return {
       ok: true,
       error: null,
       spec,
-      parts: compiledParts,
+      parts: placedParts,
       paramDefs: paramCollector.size > 0 ? Array.from(paramCollector.values()) : undefined,
       usedBrep: usedBrep || undefined,
     };
@@ -3030,7 +2984,7 @@ export async function executeCadScriptWithManifold(
       parts: [],
     };
   } finally {
-    scope.dispose();
+    scope?.dispose();
   }
 }
 
@@ -3040,6 +2994,19 @@ export interface CompiledBuild3DValidation {
   readonly totalPrintableVolumeCm3: number;
   readonly estimatedPlaGrams: number;
   readonly totalTriangles: number;
+}
+
+/** Overlap by less than this, or by less of the smaller part, is a press fit and not a collision. */
+const MIN_COLLISION_MM3 = 18;
+const MIN_COLLISION_SHARE = 0.08;
+
+function sharedBoxVolume(a: Aabb3, b: Aabb3): number {
+  return [0, 1, 2].reduce(
+    (volume, axis) =>
+      volume *
+      Math.max(0, Math.min(a.max[axis]!, b.max[axis]!) - Math.max(a.min[axis]!, b.min[axis]!)),
+    1,
+  );
 }
 
 function aabbIntersectsQuick(a: Aabb3, b: Aabb3, margin = -0.3): boolean {
@@ -3161,6 +3128,11 @@ export async function validateCompiledBuild3D(
         if (fabB === "decal" || b.part.material === "glass" || b.mesh.volumeMm3 < 1) continue;
         const worldB = worldMap.get(b.part.id);
         if (!worldB || !aabbIntersectsQuick(worldA.worldAabb, worldB.worldAabb, -0.35)) continue;
+        const smallerVol = Math.max(1, Math.min(a.mesh.volumeMm3, b.mesh.volumeMm3));
+        const collides = (volume: number) =>
+          volume > MIN_COLLISION_MM3 && volume / smallerVol > MIN_COLLISION_SHARE;
+        // Two parts share no more than their boxes do, and boxes are far cheaper to compare.
+        if (!collides(sharedBoxVolume(worldA.worldAabb, worldB.worldAabb))) continue;
 
         const mA = getWorldManifold(a);
         const mB = getWorldManifold(b);
@@ -3168,10 +3140,7 @@ export async function validateCompiledBuild3D(
 
         const inter = scope.trackM(mA.intersect(mB));
         if (inter.isEmpty()) continue;
-        const interVol = inter.volume();
-        const smallerVol = Math.min(a.mesh.volumeMm3, b.mesh.volumeMm3);
-        // Flag genuine solid collisions (> 18 mm^3 and > 8% of smaller part, ignoring tiny press-fit fillets)
-        if (interVol > 18 && interVol / Math.max(1, smallerVol) > 0.08) {
+        if (collides(inter.volume())) {
           const box = inter.boundingBox();
           exactOverlaps.push({
             partIds: [a.part.id, b.part.id],

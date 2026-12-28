@@ -90,19 +90,16 @@ const buildCmd = Command.make(
         }),
       );
 
-      const manifoldWasmSrc = path.join(
-        repoRoot,
-        "packages/shared/node_modules/manifold-3d/manifold.wasm",
-      );
-      if (yield* fs.exists(manifoldWasmSrc)) {
-        yield* fs.copyFile(manifoldWasmSrc, path.join(serverDir, "dist/manifold.wasm"));
-      }
-      const occtWasmSrc = path.join(
-        repoRoot,
-        "packages/shared/node_modules/replicad-opencascadejs/dist/replicad_single.wasm",
-      );
-      if (yield* fs.exists(occtWasmSrc)) {
-        yield* fs.copyFile(occtWasmSrc, path.join(serverDir, "dist/replicad_single.wasm"));
+      // The 3D Build engines load their WASM from beside the bundle that imports them.
+      for (const wasm of [
+        "manifold-3d/manifold.wasm",
+        "replicad-opencascadejs/dist/replicad_single.wasm",
+        "@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm",
+      ]) {
+        yield* fs.copyFile(
+          path.join(repoRoot, "packages/shared/node_modules", wasm),
+          path.join(serverDir, "dist", path.basename(wasm)),
+        );
       }
 
       const webDist = path.join(repoRoot, "apps/web/dist");

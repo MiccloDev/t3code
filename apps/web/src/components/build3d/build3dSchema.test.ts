@@ -1,3 +1,4 @@
+import * as THREE from "three";
 import { describe, expect, it } from "vite-plus/test";
 import {
   exportBuild3DTo3MF,
@@ -10,15 +11,16 @@ import {
   buildAssemblyScene,
   computeMeshVolumeMm3,
   computePartStressScore,
-  computeSpecMetrics,
   layoutPrintPlates,
 } from "./build3dGeometry";
+import { computeSpecMetrics } from "./build3dMetrics";
 import {
   extractBuild3DRevisions,
   parseBuild3DSpec,
-  SAMPLE_CASSETTE_PLAYER_SPEC,
   validateBuild3DSpec,
+  type Build3DSpec,
 } from "./build3dSchema";
+import { SAMPLE_CASSETTE_PLAYER_SPEC } from "./sampleCassettePlayer";
 
 describe("build3dSchema", () => {
   it("parses valid t3-3d specs including params, parentId, patterns, triggers, and build steps", () => {
@@ -74,16 +76,80 @@ describe("build3dSchema", () => {
       {
         id: "a3",
         role: "assistant",
-        text: 'Streaming:\n```t3-3d\n{"title":"Bracket v3","parts":[{"id":"base","name":"Base","shape":"box","size":[60,12,24],"position":[0,6,0],"color":"#334155"},{"id":"arm"',
+        text: 'One bad value:\n```t3-3d\n{"title":"Bracket v3","parts":[{"id":"base","name":"Base","shape":"box","size":[60,12,24],"position":[0,6,0],"color":"#334155"},{"id":"badge","name":"Badge","shape":"box","size":[fifty,9,1],"position":[0,13,0],"color":"#334155"}],"build":{"steps":[{"title":"Glue the badge","partIds":["badge"]}]}}\n```',
+      },
+      {
+        id: "a4",
+        role: "assistant",
+        text: 'Streaming:\n```t3-3d\n{"title":"Bracket v4","parts":[{"id":"base","name":"Base","shape":"box","size":[60,12,24],"position":[0,6,0],"color":"#334155"},{"id":"arm"',
       },
     ]);
 
-    expect(revisions).toHaveLength(3);
+    expect(revisions).toHaveLength(4);
     expect(revisions[0]?.version).toBe(1);
     expect(revisions[1]?.version).toBe(2);
-    expect(revisions[2]?.isStreaming).toBe(true);
-    expect(revisions[2]?.spec.parts).toHaveLength(1);
+    expect(revisions[2]?.spec.parts.map((part) => part.id)).toEqual(["base"]);
+    expect(revisions[2]?.spec.build?.steps).toHaveLength(1);
+    expect(validateBuild3DSpec(revisions[2]!.spec).diagnostics).toMatchObject([
+      { severity: "error", code: "unread-part", message: expect.stringContaining('"Badge"') },
+    ]);
+    expect(revisions[3]?.isStreaming).toBe(true);
+    expect(revisions[3]?.spec.parts).toHaveLength(1);
   });
+
+  it.each([true, false])(
+    "lays parts on the print plate by their outline, wherever their solid was drawn (auto-orient %s)",
+    (autoOrient) => {
+      const centres = [
+        [0, 0, 0],
+        [90, 60, 15],
+        [15, -60, -5],
+      ];
+      const compiledMeshes = new Map(
+        centres.map(([x, y, z], index) => {
+          const block = new THREE.BoxGeometry(30, 60, 10).translate(x!, y!, z!);
+          block.computeBoundingBox();
+          const { min, max } = block.boundingBox!;
+          const mesh = {
+            positions: block.getAttribute("position").array as Float32Array,
+            indices: Uint32Array.from(block.getIndex()!.array),
+            volumeMm3: 18000,
+            surfaceAreaMm2: 5400,
+            localBounds: { min: min.toArray(), max: max.toArray() },
+          };
+          return [`block-${index}`, mesh] as const;
+        }),
+      );
+      const spec: Build3DSpec = {
+        title: "Blocks",
+        units: "mm",
+        fabrication: "3d-print",
+        parts: [...compiledMeshes.keys()].map((id) => ({
+          id,
+          name: id,
+          shape: "box",
+          size: [30, 60, 10],
+          position: [0, 0, 0],
+          color: "#13646a",
+        })),
+      };
+      const [plate] = layoutPrintPlates(spec, [256, 256, 256], {
+        compiledMeshes,
+        autoOrient,
+      }).plates;
+      const laid = buildAssemblyScene(plate!.spec, compiledMeshes).entries.map(({ mesh }) =>
+        new THREE.Box3().setFromObject(mesh),
+      );
+      const bed = new THREE.Box3(
+        new THREE.Vector3(-128, -0.01, -128),
+        new THREE.Vector3(128, 10.01, 128),
+      );
+      expect(laid.map((box) => bed.containsBox(box))).toEqual([true, true, true]);
+      expect(
+        laid.flatMap((box, i) => laid.slice(i + 1).map((other) => box.intersectsBox(other))),
+      ).toEqual([false, false, false]);
+    },
+  );
 
   it("computes bounding dimensions, hierarchical scene graph, multi-plate packing, and accurate exports", async () => {
     const parsed = parseBuild3DSpec(JSON.stringify(SAMPLE_CASSETTE_PLAYER_SPEC))!;

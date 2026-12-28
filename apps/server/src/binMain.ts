@@ -22,6 +22,9 @@ export async function runCliCommand() {
       // Exit 2 identifies document rejections; OS and process failures remain retryable.
       process.exitCode = 2;
     }
+  } else if (command === "__build3d-preview") {
+    const { runBuild3DPreviewWorker } = await import("./build3d/build3dPreviewWorker.ts");
+    await runBuild3DPreviewWorker();
   } else if (command === "__managed-chatgpt-token") {
     const { runManagedChatGptTokenCli } = await import("./cli/managedChatGptToken.ts");
     await runManagedChatGptTokenCli(process.argv.slice(3));

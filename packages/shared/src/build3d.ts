@@ -1,3 +1,6 @@
+/** Kill the worker or process compiling a build after this long. Ordinary builds take under 2 s. */
+export const BUILD3D_TIMEOUT_MS = 45_000;
+
 export type Build3DShape =
   | "box"
   | "rounded-rect"
@@ -165,6 +168,8 @@ export interface Build3DSpec {
   readonly fabrication: Build3DFabrication;
   readonly params?: Readonly<Record<string, number>> | undefined;
   readonly parts: ReadonlyArray<Build3DPart>;
+  /** The names of parts left out because their JSON has a mistake in it. */
+  readonly unreadParts?: ReadonlyArray<string> | undefined;
   readonly build?: Build3DBuildGuide | undefined;
 }
 
@@ -193,6 +198,8 @@ export interface Build3DDiagnostic {
     | "floating-assembly"
     | "disconnected-part"
     | "cutout-misses-parent"
+    | "empty-part"
+    | "unread-part"
     | "thin-wall"
     | "part-overlap"
     | "invalid-motion"
@@ -674,8 +681,6 @@ function parsePart(
         .map((hole) => asPoints2D(hole, params))
         .filter((hole): hole is ReadonlyArray<readonly [number, number]> => hole !== undefined)
     : undefined;
-  const stressObj =
-    obj.stress && typeof obj.stress === "object" ? (obj.stress as Record<string, unknown>) : null;
   const opacityNum = obj.opacity !== undefined ? asFiniteNumber(obj.opacity, 1, params) : undefined;
   return {
     id: typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : `part-${index + 1}`,
@@ -712,15 +717,22 @@ function parsePart(
     labelFace,
     display: parseBuild3DDisplay(obj.display),
     motion: parseMotion(obj.motion, params),
-    stress: stressObj
-      ? {
-          loadFactor:
-            stressObj.loadFactor !== undefined
-              ? Math.min(1, Math.max(0, asFiniteNumber(stressObj.loadFactor, 0.3, params)))
-              : undefined,
-          note: typeof stressObj.note === "string" ? stressObj.note : undefined,
-        }
-      : undefined,
+    stress: parseBuild3DStress(obj.stress, params),
+  };
+}
+
+export function parseBuild3DStress(
+  raw: unknown,
+  params: Readonly<Record<string, number>> = {},
+): Build3DStressHint | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  return {
+    loadFactor:
+      obj.loadFactor !== undefined
+        ? Math.min(1, Math.max(0, asFiniteNumber(obj.loadFactor, 0.3, params)))
+        : undefined,
+    note: typeof obj.note === "string" ? obj.note : undefined,
   };
 }
 
@@ -807,8 +819,8 @@ export function parseBuild3DSpec(rawJson: string): Build3DSpec | null {
 }
 
 /**
- * Incrementally parses an incomplete streaming `t3-3d` JSON payload by extracting all
- * completed part objects inside `"parts": [ ... ]` so the viewport can assemble parts live.
+ * Reads what it can of an agent's `t3-3d` block: the finished parts of one still being written, and
+ * the readable parts of one with a mistake in it.
  */
 export function parsePartialBuild3DSpec(rawPartialJson: string): Build3DSpec | null {
   const full = parseBuild3DSpec(rawPartialJson);
@@ -834,6 +846,7 @@ export function parsePartialBuild3DSpec(rawPartialJson: string): Build3DSpec | n
 
   const startIdx = partsMatch.index + partsMatch[0].length;
   const parts: Build3DPart[] = [];
+  const unread: { readonly name: string; readonly json: string }[] = [];
   let inString = false;
   let escape = false;
   let depth = 0;
@@ -866,7 +879,11 @@ export function parsePartialBuild3DSpec(rawPartialJson: string): Build3DSpec | n
           const parsedPart = parsePart(JSON.parse(chunk), parts.length, params ?? {});
           if (parsedPart) parts.push(parsedPart);
         } catch {
-          // Ignore malformed streaming fragment
+          const name = /"name"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(chunk)?.[1];
+          unread.push({
+            name: name ? decodeJsonString(name) : `#${parts.length + unread.length + 1}`,
+            json: text.slice(objStart, i + 1),
+          });
         }
         objStart = -1;
       }
@@ -876,6 +893,12 @@ export function parsePartialBuild3DSpec(rawPartialJson: string): Build3DSpec | n
   }
 
   if (parts.length === 0) return null;
+  const unreadParts = unread.length > 0 ? unread.map(({ name }) => name) : undefined;
+  if (unreadParts) {
+    const readable = unread.reduce((rest, { json }) => rest.replace(json, () => "null"), text);
+    const spec = parseBuild3DSpec(readable);
+    if (spec) return { ...spec, unreadParts };
+  }
   const fabrication: Build3DFabrication =
     fabMatch?.[1] && VALID_FABRICATIONS.has(fabMatch[1] as Build3DFabrication)
       ? (fabMatch[1] as Build3DFabrication)
@@ -888,6 +911,7 @@ export function parsePartialBuild3DSpec(rawPartialJson: string): Build3DSpec | n
     fabrication,
     params,
     parts,
+    unreadParts,
   };
 }
 
@@ -965,7 +989,7 @@ export function extractBuild3DRevisions(
             },
           });
         } else {
-          const spec = parseBuild3DSpec(body);
+          const spec = parsePartialBuild3DSpec(body);
           if (spec) {
             revisions.push({
               version: revisions.length + 1,
@@ -1462,8 +1486,30 @@ export function validateBuild3DSpec(
     }
   }
 
+  for (const name of spec.unreadParts ?? []) {
+    diagnostics.push({
+      severity: "error",
+      code: "unread-part",
+      partIds: [],
+      message: `Part "${name}" is missing: its description has a mistake in it.`,
+    });
+  }
+
+  const isEmpty = ({ id }: Build3DPart) => {
+    const bounds = options?.localBoundsByPartId?.get(id);
+    return bounds !== undefined && bounds.max[0] < bounds.min[0];
+  };
+  for (const part of spec.parts.filter(isEmpty)) {
+    diagnostics.push({
+      severity: "error",
+      code: "empty-part",
+      partIds: [part.id],
+      message: `Part "${part.name}" is missing: nothing solid is left of it. Check its cutouts and its outline.`,
+    });
+  }
+
   const worldMap = resolveSpecWorldTransforms(spec, options?.localBoundsByPartId);
-  const entries = spec.parts.map((part) => worldMap.get(part.id)!);
+  const entries = spec.parts.filter((part) => !isEmpty(part)).map((part) => worldMap.get(part.id)!);
 
   let minX = Infinity;
   let maxX = -Infinity;

@@ -89,49 +89,48 @@ interface ReplicadModule {
   };
 }
 
+/** Where browsers fetch each engine. Node finds the files next to the modules that load them. */
+export interface Build3DEngineFiles {
+  readonly manifold: string;
+  readonly occt: string;
+  /** Compiles the script engine. Runs for every script, so it should do the work only once. */
+  readonly sandbox: () => Promise<WebAssembly.Module>;
+}
+
 type InitOcctFn = (opts?: {
   readonly locateFile?: () => string;
   readonly print?: () => void;
   readonly printErr?: () => void;
 }) => Promise<unknown>;
 
-interface OcctRuntime {
-  readonly replicad: ReplicadModule;
-}
+let replicadPromise: Promise<ReplicadModule> | null = null;
 
-let occtRuntimePromise: Promise<OcctRuntime> | null = null;
+async function loadReplicad(wasmUrl?: string): Promise<ReplicadModule> {
+  // The casts stop TypeScript from resolving the packages, which would add DOM types to the server.
+  // Bundlers drop casts, so they still see literal specifiers and include both packages.
+  const [{ default: initOcct }, replicad] = (await Promise.all([
+    import("replicad-opencascadejs" as string),
+    import("replicad" as string),
+  ])) as [{ readonly default: InitOcctFn }, ReplicadModule];
+  const oc = await initOcct({
+    ...(wasmUrl ? { locateFile: () => wasmUrl } : {}),
+    print: () => {},
+    printErr: () => {},
+  });
+  replicad.setOC(oc);
+  return replicad;
+}
 
 /**
  * Lazily initializes OpenCASCADE B-Rep (replicad-opencascadejs) WASM on first use so standard
  * Manifold builds incur zero upfront download or startup overhead.
  */
-async function initOcctKernel(options?: {
-  readonly wasmUrl?: string | undefined;
-  readonly loadModules?: (() => Promise<readonly [unknown, unknown]>) | undefined;
-}): Promise<OcctRuntime> {
-  if (!occtRuntimePromise) {
-    occtRuntimePromise = (async () => {
-      const occtPkg: string = "replicad-opencascadejs";
-      const replicadPkg: string = "replicad";
-      const [ocModRaw, replicadRaw] = options?.loadModules
-        ? await options.loadModules()
-        : await Promise.all([
-            import(/* @vite-ignore */ occtPkg),
-            import(/* @vite-ignore */ replicadPkg),
-          ]);
-      const ocMod = ocModRaw as { readonly default: InitOcctFn };
-      const initOC = ocMod.default;
-      const replicadMod = replicadRaw as ReplicadModule;
-      const oc = await initOC({
-        ...(options?.wasmUrl ? { locateFile: () => options.wasmUrl! } : {}),
-        print: () => {},
-        printErr: () => {},
-      });
-      replicadMod.setOC(oc);
-      return { replicad: replicadMod };
-    })();
-  }
-  return occtRuntimePromise;
+function initOcctKernel(wasmUrl?: string): Promise<ReplicadModule> {
+  replicadPromise ??= loadReplicad(wasmUrl).catch((error: unknown) => {
+    replicadPromise = null;
+    throw error;
+  });
+  return replicadPromise;
 }
 
 /**
@@ -362,6 +361,62 @@ class BrepSolid {
   }
 }
 
+/** Draws an analytic 2D profile on the XY plane, starting at the point given to `cad.brep.sketch`. */
+class BrepSketch {
+  private pen: OcctDrawingPen;
+
+  constructor(pen: OcctDrawingPen) {
+    this.pen = pen;
+  }
+
+  lineTo(x: number, y: number): BrepSketch {
+    this.pen = this.pen.lineTo([x, y]);
+    return this;
+  }
+
+  hLine(dx: number): BrepSketch {
+    this.pen = this.pen.hLine(dx);
+    return this;
+  }
+
+  vLine(dy: number): BrepSketch {
+    this.pen = this.pen.vLine(dy);
+    return this;
+  }
+
+  arcTo(x: number, y: number, bulge: number): BrepSketch {
+    this.pen = this.pen.bulgeArcTo([x, y], bulge);
+    return this;
+  }
+
+  quadTo(cx: number, cy: number, x: number, y: number): BrepSketch {
+    this.pen = this.pen.quadraticBezierCurveTo([x, y], [cx, cy]);
+    return this;
+  }
+
+  cubicTo(c1x: number, c1y: number, c2x: number, c2y: number, x: number, y: number): BrepSketch {
+    this.pen = this.pen.cubicBezierCurveTo([x, y], [c1x, c1y], [c2x, c2y]);
+    return this;
+  }
+
+  extrude(
+    depth: number,
+    opts?: { readonly fillet?: number; readonly plane?: "XY" | "XZ" | "YZ" },
+  ): BrepSolid {
+    const d = Math.max(0.2, depth);
+    const raw = this.pen
+      .close()
+      .sketchOnPlane(opts?.plane ?? "XY", -d / 2)
+      .extrude(d);
+    const solid = new BrepSolid(raw);
+    return opts?.fillet && opts.fillet > 0.08 ? solid.fillet(opts.fillet) : solid;
+  }
+
+  revolve(): BrepSolid {
+    return new BrepSolid(this.pen.close().sketchOnPlane("XY").revolve([0, 1, 0]));
+  }
+}
+
 function createBrepCadApi(replicad: ReplicadModule) {
   const box = (size: readonly [number, number, number]): BrepSolid => {
     const [w, h, d] = size;
@@ -419,52 +474,7 @@ function createBrepCadApi(replicad: ReplicadModule) {
       : ring;
   };
 
-  const sketch = (startX = 0, startY = 0) => {
-    let pen = replicad.draw([startX, startY]);
-    const builder = {
-      lineTo: (x: number, y: number) => {
-        pen = pen.lineTo([x, y]);
-        return builder;
-      },
-      hLine: (dx: number) => {
-        pen = pen.hLine(dx);
-        return builder;
-      },
-      vLine: (dy: number) => {
-        pen = pen.vLine(dy);
-        return builder;
-      },
-      arcTo: (x: number, y: number, bulge: number) => {
-        pen = pen.bulgeArcTo([x, y], bulge);
-        return builder;
-      },
-      quadTo: (cx: number, cy: number, x: number, y: number) => {
-        pen = pen.quadraticBezierCurveTo([x, y], [cx, cy]);
-        return builder;
-      },
-      cubicTo: (c1x: number, c1y: number, c2x: number, c2y: number, x: number, y: number) => {
-        pen = pen.cubicBezierCurveTo([x, y], [c1x, c1y], [c2x, c2y]);
-        return builder;
-      },
-      extrude: (
-        depth: number,
-        opts?: { readonly fillet?: number; readonly plane?: "XY" | "XZ" | "YZ" },
-      ) => {
-        const d = Math.max(0.2, depth);
-        const drawing = pen.close();
-        const plane = opts?.plane ?? "XY";
-        const raw = drawing.sketchOnPlane(plane, -d / 2).extrude(d);
-        const solid = new BrepSolid(raw);
-        return opts?.fillet && opts.fillet > 0.08 ? solid.fillet(opts.fillet) : solid;
-      },
-      revolve: () => {
-        const drawing = pen.close();
-        const raw = drawing.sketchOnPlane("XY").revolve([0, 1, 0]);
-        return new BrepSolid(raw);
-      },
-    };
-    return builder;
-  };
+  const sketch = (startX = 0, startY = 0) => new BrepSketch(replicad.draw([startX, startY]));
 
   return {
     box,
@@ -486,6 +496,10 @@ function createBrepCadApi(replicad: ReplicadModule) {
   };
 }
 
+function brepToMesh(solid: unknown): CompiledManifoldMesh | null {
+  return solid instanceof BrepSolid ? tessellateShapeToMesh(solid.shape) : null;
+}
+
 function scriptUsesBrep(scriptSource: string): boolean {
   return /\bcad\s*\.\s*brep\b/.test(scriptSource);
 }
@@ -498,33 +512,25 @@ function scriptUsesBrep(scriptSource: string): boolean {
 export async function executeCadScriptWithBrepSupport(
   scriptSource: string,
   options?: {
-    readonly manifoldWasmUrl?: string | undefined;
-    readonly occtWasmUrl?: string | undefined;
-    readonly loadOcctModules?: (() => Promise<readonly [unknown, unknown]>) | undefined;
+    readonly engines?: Build3DEngineFiles | undefined;
     readonly paramOverrides?: Readonly<Record<string, number>> | undefined;
   },
 ): Promise<CompiledBuild3DResult> {
-  if (!scriptUsesBrep(scriptSource)) {
-    return executeCadScriptWithManifold(scriptSource, {
-      wasmUrl: options?.manifoldWasmUrl,
-      paramOverrides: options?.paramOverrides,
-    });
-  }
-
-  const { replicad } = await initOcctKernel({
-    wasmUrl: options?.occtWasmUrl,
-    loadModules: options?.loadOcctModules,
-  });
-  const brepApi = createBrepCadApi(replicad);
-  return executeCadScriptWithManifold(scriptSource, {
-    wasmUrl: options?.manifoldWasmUrl,
+  const scriptOptions = {
+    wasmUrl: options?.engines?.manifold,
+    loadSandbox: options?.engines?.sandbox,
     paramOverrides: options?.paramOverrides,
-    brepApi,
-    extractExternalSolid: (solid) => {
-      if (solid instanceof BrepSolid) {
-        return { mesh: tessellateShapeToMesh(solid.shape) };
-      }
-      return null;
+  };
+  if (!scriptUsesBrep(scriptSource)) {
+    return executeCadScriptWithManifold(scriptSource, scriptOptions);
+  }
+  const replicad = await initOcctKernel(options?.engines?.occt);
+  return executeCadScriptWithManifold(scriptSource, {
+    ...scriptOptions,
+    brep: {
+      api: createBrepCadApi(replicad),
+      handleClasses: [BrepSolid, BrepSketch],
+      toMesh: brepToMesh,
     },
   });
 }
@@ -618,34 +624,30 @@ export async function exportBuild3DToAnalyticSTEP(
     readonly cadScript?: string | undefined;
     readonly paramOverrides?: Readonly<Record<string, number>> | undefined;
   },
-  options?: {
-    readonly occtWasmUrl?: string | undefined;
-    readonly loadOcctModules?: (() => Promise<readonly [unknown, unknown]>) | undefined;
-  },
+  options?: { readonly engines?: Build3DEngineFiles | undefined },
 ): Promise<{ readonly stepText: string; readonly analyticShapeCount: number }> {
-  const { replicad } = await initOcctKernel({
-    wasmUrl: options?.occtWasmUrl,
-    loadModules: options?.loadOcctModules,
-  });
+  const replicad = await initOcctKernel(options?.engines?.occt);
   const brep = createBrepCadApi(replicad);
   const shapesToExport: Array<{ readonly shape: OcctShape3D; readonly name: string }> = [];
 
   // 1. If the model came from a `cad.brep` script, capture the exact live analytic OpenCASCADE shapes in a single pass!
   if (input.cadScript && scriptUsesBrep(input.cadScript)) {
     await executeCadScriptWithManifold(input.cadScript, {
+      wasmUrl: options?.engines?.manifold,
+      loadSandbox: options?.engines?.sandbox,
       paramOverrides: input.paramOverrides,
-      brepApi: brep,
-      extractExternalSolid: (solid, meta) => {
-        if (solid instanceof BrepSolid) {
-          let placed = solid;
-          if (meta.rot) placed = placed.rotate(meta.rot[0], meta.rot[1], meta.rot[2]);
-          if (meta.pos) placed = placed.move(meta.pos[0], meta.pos[1], meta.pos[2]);
+      brep: {
+        api: brep,
+        handleClasses: [BrepSolid, BrepSketch],
+        toMesh: brepToMesh,
+        onPart: (solid, { name, pos, rot }) => {
+          let placed = solid as BrepSolid;
+          if (rot) placed = placed.rotate(rot[0], rot[1], rot[2]);
+          if (pos) placed = placed.move(pos[0], pos[1], pos[2]);
           // Rotate T3 Y-up -> standard CAD Z-up (+90 deg around X)
           const zUp = placed.shape.clone().rotate(90, [0, 0, 0], [1, 0, 0]);
-          shapesToExport.push({ shape: zUp, name: meta.name });
-          return { mesh: tessellateShapeToMesh(solid.shape) };
-        }
-        return null;
+          shapesToExport.push({ shape: zUp, name });
+        },
       },
     });
   }

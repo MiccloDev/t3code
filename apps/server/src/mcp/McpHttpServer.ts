@@ -37,6 +37,7 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import * as Build3DPreview from "../build3d/Build3DPreview.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
@@ -44,6 +45,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import {
@@ -1060,6 +1062,7 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
 });
 
 const registerBuild3dPreview = Effect.fn("McpHttpServer.registerBuild3dPreview")(function* () {
+  const build3dPreview = yield* Build3DPreview.Build3DPreview;
   const htmlRender = yield* HtmlRender.HtmlRender;
   const built = yield* decodeAsAdvertised(Build3DPreviewToolkit);
   yield* registerImageTool(
@@ -1068,7 +1071,11 @@ const registerBuild3dPreview = Effect.fn("McpHttpServer.registerBuild3dPreview")
       built
         .handle("build3d_preview", payload)
         .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption)),
-    (effect) => effect.pipe(Effect.provideService(HtmlRender.HtmlRender, htmlRender)),
+    (effect) =>
+      effect.pipe(
+        Effect.provideService(Build3DPreview.Build3DPreview, build3dPreview),
+        Effect.provideService(HtmlRender.HtmlRender, htmlRender),
+      ),
     "preview",
     (error) =>
       isOrchestratorMcpFailure(error) || AiError.isAiError(error)
@@ -1552,7 +1559,7 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
 export const layerBuild3dToolkit = imageToolRegistration(
   registerBuild3dPreview(),
   Build3DHandlers.layer,
-);
+).pipe(Layer.provide(Build3DPreview.layer), Layer.provide(ProcessRunner.layer));
 
 export const layerHtmlToolkit = Layer.mergeAll(
   toolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),

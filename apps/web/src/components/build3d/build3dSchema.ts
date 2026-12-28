@@ -39,7 +39,6 @@ import {
   type CadScriptMetadata,
   type ResolvedPartWorld,
 } from "@t3tools/shared/build3d";
-import sampleCassettePlayerData from "./sampleCassettePlayer.json";
 
 export {
   computePartOverlaps,
@@ -85,7 +84,3 @@ export type {
   CadScriptMetadata,
   ResolvedPartWorld,
 };
-
-export const SAMPLE_CASSETTE_PLAYER_SPEC: Build3DSpec =
-  parseBuild3DSpec(JSON.stringify(sampleCassettePlayerData)) ??
-  (sampleCassettePlayerData as unknown as Build3DSpec);

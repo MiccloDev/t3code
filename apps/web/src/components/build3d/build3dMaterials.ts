@@ -332,7 +332,7 @@ export function createStudioSoftboxEnv(
   } else {
     // High-contrast Dark Studio softboxes with crisp non-blooming specular strip
     addSoftbox(16, 12, 0xfffaf0, 2.4, [8, 15, 10]);
-    addSoftbox(5.5, 18, 0xd8ecff, 2.2, [-15, 7, -2]);
+    addSoftbox(5.5, 18, 0xeaf3ff, 2.2, [-15, 7, -2]);
     addSoftbox(12, 10, 0xfff0d8, 1.7, [14, 5, -9]);
     addSoftbox(19, 2.4, 0xffffff, 2.7, [0, 16.5, -9]);
     addSoftbox(16, 8, 0xf6f8fb, 1.4, [-2, 5, 16]);
@@ -367,13 +367,15 @@ export function applyTriplanarBoxUVs(geometry: THREE.BufferGeometry, tileMm = 30
   }
   const uvs = new Float32Array(pos.count * 2);
   const invTile = 1 / Math.max(1, tileMm);
+  const places = pos.array;
+  const normals = norm.array;
   for (let i = 0; i < pos.count; i += 1) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const ax = Math.abs(norm.getX(i));
-    const ay = Math.abs(norm.getY(i));
-    const az = Math.abs(norm.getZ(i));
+    const x = places[i * 3]!;
+    const y = places[i * 3 + 1]!;
+    const z = places[i * 3 + 2]!;
+    const ax = Math.abs(normals[i * 3]!);
+    const ay = Math.abs(normals[i * 3 + 1]!);
+    const az = Math.abs(normals[i * 3 + 2]!);
     if (ay >= ax && ay >= az) {
       uvs[i * 2] = x * invTile;
       uvs[i * 2 + 1] = z * invTile;
@@ -392,7 +394,8 @@ const cachedStudioBackdrops = new Map<Build3DStudioPreset, THREE.CanvasTexture>(
 let cachedCutHatchTexture: THREE.CanvasTexture | null = null;
 
 /**
- * Radial studio vignette backdrop tailored to each Editor lighting preset.
+ * Radial studio vignette backdrop tailored to each Editor lighting preset. The renderer's tone curve
+ * darkens and saturates near-black, so the dark stops are lighter and greyer than they appear.
  */
 export function getEditorStudioBackdrop(
   preset: Build3DStudioPreset = "studio",
@@ -410,17 +413,17 @@ export function getEditorStudioBackdrop(
     grad.addColorStop(0.58, "#dce2ea");
     grad.addColorStop(1, "#c5cdd8");
   } else if (preset === "editorial") {
-    grad.addColorStop(0, "#2b231e");
-    grad.addColorStop(0.56, "#1a1512");
-    grad.addColorStop(1, "#0d0a09");
+    grad.addColorStop(0, "#2b2928");
+    grad.addColorStop(0.56, "#252423");
+    grad.addColorStop(1, "#201f1f");
   } else if (preset === "clay") {
-    grad.addColorStop(0, "#383e47");
-    grad.addColorStop(0.58, "#252a32");
-    grad.addColorStop(1, "#16191f");
+    grad.addColorStop(0, "#3c3e41");
+    grad.addColorStop(0.58, "#333437");
+    grad.addColorStop(1, "#2a2b2c");
   } else {
-    grad.addColorStop(0, "#202733");
-    grad.addColorStop(0.55, "#13171f");
-    grad.addColorStop(1, "#090b0f");
+    grad.addColorStop(0, "#2b2b2d");
+    grad.addColorStop(0.55, "#252526");
+    grad.addColorStop(1, "#1f1f20");
   }
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 512, 512);

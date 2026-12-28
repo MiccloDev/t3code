@@ -165,3 +165,21 @@ also serves the files that page loads (styles, scripts, images, media, fonts and
 the page's own folder and the folders below it. It serves no hidden file, and no file that a link
 in that folder points to outside it. Because `filesystem:read` is checked only at mint time, an
 issued URL remains valid until it expires even if the session or grant is revoked.
+
+## 3D Build scripts run in their own engine
+
+A `t3-cad` block is JavaScript an agent wrote. Web and desktop run it when the 3D Build panel shows
+it, and the server runs it for `build3d_preview`; mobile only reads its title and parts. It runs in
+QuickJS compiled to WebAssembly
+([`build3dSandbox.ts`](../../packages/shared/src/build3dSandbox.ts)), and only JSON text crosses
+between the engines. Hiding globals from a host function does not isolate a script: any host object
+it can touch leads back to `Function`. A CAD API method that returns a host object needs its class
+in `handleClasses`, which hands the script a number instead of the object.
+
+The engine cannot interrupt a loop inside one of its own built-ins, and geometry runs in the host's
+kernels, so clients compile in a web worker and the server in a helper process, both killed after
+`BUILD3D_TIMEOUT_MS`.
+
+The desktop content security policy forbids building code from strings, which browser tests do not
+apply unless they opt in. `replicad-opencascadejs` is patched for this; recreate the patch when
+upgrading it.

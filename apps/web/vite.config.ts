@@ -141,6 +141,11 @@ const browserTestProject = {
       "pdfjs-dist",
       "sql.js",
       "tiff",
+      "@jitl/quickjs-wasmfile-release-sync",
+      "manifold-3d",
+      "replicad-opencascadejs",
+      "@t3tools/shared > quickjs-emscripten-core",
+      "@t3tools/shared > replicad",
     ],
   },
   test: {

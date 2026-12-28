@@ -1,157 +1,118 @@
+import type {
+  Build3DChecks,
+  Build3DSource,
+  CompiledBuild3DModel,
+} from "@t3tools/shared/build3dAssembly";
 import {
-  analyzeAssemblyClearances,
-  computeAssemblyMassProperties,
-  type AssemblyClearanceReport,
-  type AssemblyMassProperties,
-} from "@t3tools/shared/build3dAnalysis";
-import {
-  compileDeclarativeSpecWithManifold,
   sliceAssemblyLayerToolpaths,
-  sliceMeshWithManifoldSplit,
-  validateCompiledBuild3D,
-  type CadParamDefinition,
-  type CompiledBuild3DResult,
-  type CompiledBuild3DValidation,
   type CompiledManifoldMesh,
   type LayerToolpathResult,
-  type SlicedManifoldPart,
 } from "@t3tools/shared/build3dManifold";
-import { executeCadScriptWithBrepSupport } from "@t3tools/shared/build3dOcct";
 import { msg } from "gt-react";
 import manifoldWasmUrl from "manifold-3d/manifold.wasm?url";
-import occtWasmUrl from "replicad-opencascadejs/wasm?url";
 import * as THREE from "three";
 import { ADDITION, Brush, Evaluator, INTERSECTION, SUBTRACTION } from "three-bvh-csg";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
-import { mergeGeometries, toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { m } from "~/i18n/messages";
 import { applyTriplanarBoxUVs, drawDisplayCanvas, getMaterialTextures } from "./build3dMaterials";
 import {
   expandPatternInstances,
   inferPartFabrication,
-  resolveSpecWorldTransforms,
   type Build3DCutout,
   type Build3DMaterialKind,
   type Build3DPart,
-  type Build3DPartFabrication,
   type Build3DSpec,
 } from "./build3dSchema";
+import { creaseSurface } from "./build3dSurface";
+import { runBuild3DTask } from "./build3dWorkerClient";
 
 const DEG_TO_RAD = Math.PI / 180;
-const CREASE_ANGLE_RAD = 38 * DEG_TO_RAD;
 const csgEvaluator = new Evaluator();
 csgEvaluator.useGroups = false;
 
 export type StressLoadDirection = "down" | "side" | "pull" | "twist";
 
-export interface CompiledAssemblyBundle {
-  readonly ok: boolean;
-  readonly error: string | null;
-  readonly spec: Build3DSpec | null;
-  readonly meshesByPartId: ReadonlyMap<string, CompiledManifoldMesh>;
-  readonly validation: CompiledBuild3DValidation | null;
-  readonly massProperties: AssemblyMassProperties | null;
-  readonly clearanceReport: AssemblyClearanceReport | null;
-  readonly paramDefs?: ReadonlyArray<CadParamDefinition> | undefined;
-  readonly usedBrep?: boolean | undefined;
-}
-
 const COMPILED_CACHE_LIMIT = 24;
-const compiledAssemblyCache = new Map<string, CompiledAssemblyBundle>();
+const compiledModelCache = new Map<string, CompiledBuild3DModel>();
+let meshesOfLastModel: CompiledBuild3DModel["meshesByPartId"] = new Map();
 
-function setCompiledCache(key: string, bundle: CompiledAssemblyBundle): void {
-  compiledAssemblyCache.set(key, bundle);
-  if (compiledAssemblyCache.size > COMPILED_CACHE_LIMIT) {
-    const oldest = compiledAssemblyCache.keys().next().value;
-    if (oldest !== undefined) compiledAssemblyCache.delete(oldest);
-  }
+const isSameMesh = (a: CompiledManifoldMesh, b: CompiledManifoldMesh) =>
+  a.positions.length === b.positions.length &&
+  a.indices.length === b.indices.length &&
+  a.positions.every((value, index) => value === b.positions[index]) &&
+  a.indices.every((value, index) => value === b.indices[index]);
+
+/** Parts that came out the same keep their mesh object, which their prepared geometry hangs on. */
+function keepUnchangedMeshes(model: CompiledBuild3DModel): CompiledBuild3DModel {
+  const parts = model.parts.map((built) => {
+    const last = meshesOfLastModel.get(built.part.id);
+    return last && isSameMesh(last, built.mesh) ? { ...built, mesh: last } : built;
+  });
+  meshesOfLastModel = new Map(parts.map(({ part, mesh }) => [part.id, mesh]));
+  return { ...model, parts, meshesByPartId: meshesOfLastModel };
 }
 
-export async function compileBuild3DAssemblyAsync(input: {
-  readonly kind: "json" | "cad";
-  readonly spec?: Build3DSpec | undefined;
-  readonly cadScript?: string | undefined;
-  readonly paramOverrides?: Readonly<Record<string, number>> | undefined;
-}): Promise<CompiledAssemblyBundle> {
-  const paramKey = input.paramOverrides ? JSON.stringify(input.paramOverrides) : "";
-  const cacheKey =
-    input.kind === "cad"
-      ? `cad:${paramKey}:${input.cadScript ?? ""}`
-      : `json:${JSON.stringify(input.spec?.parts ?? [])}`;
-  const existing = compiledAssemblyCache.get(cacheKey);
-  if (existing) {
-    compiledAssemblyCache.delete(cacheKey);
-    compiledAssemblyCache.set(cacheKey, existing);
-    return existing;
+/** Resolves to a failed model, not a rejection, when the build cannot be compiled. */
+export async function compileBuild3DModelAsync(
+  source: Build3DSource,
+  signal: AbortSignal,
+): Promise<CompiledBuild3DModel> {
+  const cacheKey = JSON.stringify(source);
+  const cached = compiledModelCache.get(cacheKey);
+  if (cached) {
+    compiledModelCache.delete(cacheKey);
+    compiledModelCache.set(cacheKey, cached);
+    return cached;
   }
-
-  let compiled: CompiledBuild3DResult;
-  if (input.kind === "cad" && input.cadScript) {
-    compiled = await executeCadScriptWithBrepSupport(input.cadScript, {
-      manifoldWasmUrl,
-      occtWasmUrl,
-      loadOcctModules: () => Promise.all([import("replicad-opencascadejs"), import("replicad")]),
-      paramOverrides: input.paramOverrides,
-    });
-  } else if (input.spec) {
-    compiled = await compileDeclarativeSpecWithManifold(input.spec, {
-      wasmUrl: manifoldWasmUrl,
-    });
-  } else {
+  try {
+    const compiled = await runBuild3DTask({ kind: "compile", source }, signal);
+    if (!compiled.ok) return compiled;
+    const model = keepUnchangedMeshes(compiled);
+    compiledModelCache.set(cacheKey, model);
+    if (compiledModelCache.size > COMPILED_CACHE_LIMIT) {
+      compiledModelCache.delete(compiledModelCache.keys().next().value!);
+    }
+    return model;
+  } catch (error) {
     return {
       ok: false,
-      error: m(msg("No 3D Build source provided.")),
+      error:
+        error instanceof Error ? error.message : m(msg("Failed to compile Manifold CAD geometry.")),
       spec: null,
+      parts: [],
       meshesByPartId: new Map(),
-      validation: null,
       massProperties: null,
-      clearanceReport: null,
     };
   }
-
-  if (!compiled.ok || !compiled.spec) {
-    return {
-      ok: false,
-      error: compiled.error ?? m(msg("Failed to compile Manifold CAD geometry.")),
-      spec: compiled.spec,
-      meshesByPartId: new Map(),
-      validation: null,
-      massProperties: null,
-      clearanceReport: null,
-    };
-  }
-
-  const meshesByPartId = new Map<string, CompiledManifoldMesh>(
-    compiled.parts.map((entry) => [entry.part.id, entry.mesh]),
-  );
-  const validation = await validateCompiledBuild3D(compiled, { wasmUrl: manifoldWasmUrl });
-  const massProperties = computeAssemblyMassProperties(compiled.spec, meshesByPartId);
-  const clearanceReport = analyzeAssemblyClearances(
-    compiled.spec,
-    meshesByPartId,
-    validation.overlaps,
-  );
-  const bundle: CompiledAssemblyBundle = {
-    ok: true,
-    error: null,
-    spec: compiled.spec,
-    meshesByPartId,
-    validation,
-    massProperties,
-    clearanceReport,
-    paramDefs: compiled.paramDefs,
-    usedBrep: compiled.usedBrep,
-  };
-  setCompiledCache(cacheKey, bundle);
-  return bundle;
 }
 
-export function sliceCompiledMeshSplitAsync(
-  mesh: CompiledManifoldMesh,
-  normal: readonly [number, number, number],
-  offset: number,
-): Promise<SlicedManifoldPart | null> {
-  return sliceMeshWithManifoldSplit(mesh, normal, offset, { wasmUrl: manifoldWasmUrl });
+/** Checks started any sooner would hold up the next step of a slider that is being dragged. */
+const CHECK_DELAY_MS = 250;
+const checksByModel = new WeakMap<CompiledBuild3DModel, Build3DChecks>();
+
+/** Checks a model that stays on screen. Resolves to null when aborted, and to no results on failure. */
+export async function checkBuild3DModelAsync(
+  model: CompiledBuild3DModel,
+  signal: AbortSignal,
+): Promise<Build3DChecks | null> {
+  const known = checksByModel.get(model);
+  if (known) return known;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, CHECK_DELAY_MS);
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+  if (signal.aborted) return null;
+  try {
+    const checks = await runBuild3DTask({ kind: "check", model }, signal);
+    checksByModel.set(model, checks);
+    return checks;
+  } catch {
+    return signal.aborted ? null : { validation: null, clearanceReport: null };
+  }
 }
 
 export function sliceAssemblyLayerToolpathsAsync(
@@ -162,25 +123,27 @@ export function sliceAssemblyLayerToolpathsAsync(
   return sliceAssemblyLayerToolpaths(spec, meshesByPartId, yMm, { wasmUrl: manifoldWasmUrl });
 }
 
-export function compiledMeshToBufferGeometry(mesh: CompiledManifoldMesh): THREE.BufferGeometry {
-  const raw = new THREE.BufferGeometry();
-  raw.setAttribute("position", new THREE.BufferAttribute(mesh.positions.slice(), 3));
-  raw.setIndex(new THREE.BufferAttribute(mesh.indices.slice(), 1));
-  try {
-    const creased = toCreasedNormals(raw, CREASE_ANGLE_RAD);
-    raw.dispose();
-    applyTriplanarBoxUVs(creased, 30);
-    return creased;
-  } catch {
-    raw.computeVertexNormals();
-    applyTriplanarBoxUVs(raw, 30);
-    return raw;
-  }
-}
-
-interface CachedPartMeshData {
+interface SurfaceGeometry {
   readonly geometry: THREE.BufferGeometry;
   readonly edgeGeometry: THREE.BufferGeometry;
+}
+
+export function createSurfaceGeometry(...mesh: Parameters<typeof creaseSurface>): SurfaceGeometry {
+  const { positions, normals, edges } = creaseSurface(...mesh);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+  applyTriplanarBoxUVs(geometry, 30);
+  const edgeGeometry = new THREE.BufferGeometry();
+  edgeGeometry.setAttribute("position", new THREE.BufferAttribute(edges, 3));
+  for (const made of [geometry, edgeGeometry]) {
+    made.computeBoundingBox();
+    made.computeBoundingSphere();
+  }
+  return { geometry, edgeGeometry };
+}
+
+interface CachedPartMeshData extends SurfaceGeometry {
   readonly calloutLocalAnchor: THREE.Vector3;
 }
 
@@ -564,15 +527,7 @@ function applyCutoutsCsg(
     }
   }
 
-  const rawFinal = currentBrush.geometry;
-  try {
-    const creased = toCreasedNormals(rawFinal, CREASE_ANGLE_RAD);
-    rawFinal.dispose();
-    return creased;
-  } catch {
-    rawFinal.computeVertexNormals();
-    return rawFinal;
-  }
+  return currentBrush.geometry;
 }
 
 function buildSingleInstanceGeometry(part: Build3DPart): THREE.BufferGeometry {
@@ -667,116 +622,38 @@ function createPartMeshData(part: Build3DPart): CachedPartMeshData {
       for (const copy of copies) copy.dispose();
     }
 
-    applyTriplanarBoxUVs(geometry, 30);
-    const edgeGeometry = createCleanEdgeGeometry(
-      geometry,
-      Boolean(part.cutouts && part.cutouts.length > 0),
-    );
     const calloutLocalAnchor = findSolidCalloutAnchorLocal(part, geometry);
+    if (part.cutouts && part.cutouts.length > 0) {
+      return {
+        ...createSurfaceGeometry(
+          geometry.getAttribute("position").array,
+          geometry.getIndex()?.array ?? null,
+        ),
+        calloutLocalAnchor,
+      };
+    }
+    applyTriplanarBoxUVs(geometry, 30);
+    const edgeGeometry = new THREE.EdgesGeometry(geometry, 38);
     return { geometry, edgeGeometry, calloutLocalAnchor };
   });
 }
+
+const surfaceByMesh = new WeakMap<CompiledManifoldMesh, SurfaceGeometry>();
 
 function createManifoldPartMeshData(
   part: Build3DPart,
   compiled: CompiledManifoldMesh,
 ): CachedPartMeshData {
-  const geometry = compiledMeshToBufferGeometry(compiled);
-  const edgeGeometry = createCleanEdgeGeometry(geometry, true);
-  const calloutLocalAnchor = findSolidCalloutAnchorLocal(part, geometry);
-  return { geometry, edgeGeometry, calloutLocalAnchor };
-}
-
-/**
- * Extracts only true dihedral crease edges (faces bending > thresholdDeg) and deliberately
- * skips unpaired T-junction seam edges produced by CSG splits on flat coplanar faces.
- */
-function createCleanEdgeGeometry(
-  geometry: THREE.BufferGeometry,
-  hasCutouts: boolean,
-): THREE.BufferGeometry {
-  if (!hasCutouts) {
-    return new THREE.EdgesGeometry(geometry, 38);
-  }
-  const pos = geometry.getAttribute("position");
-  if (!pos || pos.count < 3) return new THREE.BufferGeometry();
-  const index = geometry.getIndex();
-  const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
-  const cosThreshold = Math.cos(38 * DEG_TO_RAD);
-
-  const quantize = (x: number, y: number, z: number): string =>
-    `${Math.round(x * 200)},${Math.round(y * 200)},${Math.round(z * 200)}`;
-
-  interface EdgeRec {
-    readonly ax: number;
-    readonly ay: number;
-    readonly az: number;
-    readonly bx: number;
-    readonly by: number;
-    readonly bz: number;
-    readonly nx: number;
-    readonly ny: number;
-    readonly nz: number;
-  }
-
-  const edgeMap = new Map<string, EdgeRec>();
-  const kept: number[] = [];
-
-  const a = new THREE.Vector3();
-  const b = new THREE.Vector3();
-  const c = new THREE.Vector3();
-  const ab = new THREE.Vector3();
-  const ac = new THREE.Vector3();
-  const n = new THREE.Vector3();
-
-  const visitEdge = (v0: THREE.Vector3, v1: THREE.Vector3, normal: THREE.Vector3) => {
-    if (v0.distanceToSquared(v1) < 0.16) return;
-    const k0 = quantize(v0.x, v0.y, v0.z);
-    const k1 = quantize(v1.x, v1.y, v1.z);
-    if (k0 === k1) return;
-    const key = k0 < k1 ? `${k0}|${k1}` : `${k1}|${k0}`;
-    const existing = edgeMap.get(key);
-    if (!existing) {
-      edgeMap.set(key, {
-        ax: v0.x,
-        ay: v0.y,
-        az: v0.z,
-        bx: v1.x,
-        by: v1.y,
-        bz: v1.z,
-        nx: normal.x,
-        ny: normal.y,
-        nz: normal.z,
-      });
-      return;
-    }
-    const dot = existing.nx * normal.x + existing.ny * normal.y + existing.nz * normal.z;
-    if (dot < cosThreshold) {
-      kept.push(existing.ax, existing.ay, existing.az, existing.bx, existing.by, existing.bz);
-    }
-    edgeMap.delete(key);
+  const known = surfaceByMesh.get(compiled);
+  const surface = known ?? createSurfaceGeometry(compiled.positions, compiled.indices);
+  if (!known) surfaceByMesh.set(compiled, surface);
+  // Heatmaps and trays change the geometry they are given.
+  const geometry = surface.geometry.clone();
+  return {
+    geometry,
+    edgeGeometry: surface.edgeGeometry.clone(),
+    calloutLocalAnchor: findSolidCalloutAnchorLocal(part, geometry),
   };
-
-  for (let t = 0; t < triCount; t += 1) {
-    const i0 = index ? index.getX(t * 3) : t * 3;
-    const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
-    const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
-    a.fromBufferAttribute(pos, i0);
-    b.fromBufferAttribute(pos, i1);
-    c.fromBufferAttribute(pos, i2);
-    ab.subVectors(b, a);
-    ac.subVectors(c, a);
-    n.crossVectors(ab, ac);
-    if (n.lengthSq() < 1e-8) continue;
-    n.normalize();
-    visitEdge(a, b, n);
-    visitEdge(b, c, n);
-    visitEdge(c, a, n);
-  }
-
-  const out = new THREE.BufferGeometry();
-  out.setAttribute("position", new THREE.Float32BufferAttribute(kept, 3));
-  return out;
 }
 
 function createPartMaterial(
@@ -825,9 +702,6 @@ function createPartMaterial(
         color: baseColor,
         roughness: 0.12,
         metalness: 0.06,
-        clearcoat: 0.92,
-        clearcoatRoughness: 0.08,
-        reflectivity: 0.9,
         transparent: opacity < 0.99,
         opacity,
         envMapIntensity: 1.35,
@@ -1021,7 +895,7 @@ function findSolidCalloutAnchorLocal(
       part.motion.calloutPoint[2],
     );
   }
-  geometry.computeBoundingBox();
+  if (!geometry.boundingBox) geometry.computeBoundingBox();
   const box = geometry.boundingBox;
   const pos = geometry.getAttribute("position");
   if (!box || !pos || pos.count < 3) {
@@ -1180,7 +1054,8 @@ export function buildAssemblyScene(
       part.emissive,
       part.emissiveIntensity,
     );
-    const mesh = new THREE.Mesh(geometry, baseMaterial);
+    // Checks recolour the mesh's material; `baseMaterial` keeps the look to go back to.
+    const mesh = new THREE.Mesh(geometry, baseMaterial.clone());
     mesh.castShadow = part.material !== "glass";
     mesh.receiveShadow = true;
     mesh.name = part.id;
@@ -1354,108 +1229,6 @@ export function applyVertexStressHeatmap(
   );
   const safetyFactor = Number(Math.max(0.2, 50 / Math.max(maxStressMpa, 0.5)).toFixed(2));
   return { maxStressMpa, maxDeflectionMm, safetyFactor };
-}
-
-export interface WallThicknessSummary {
-  readonly minThicknessMm: number;
-  readonly medianThicknessMm: number;
-  readonly thinAreaPercent: number;
-  readonly passed: boolean;
-}
-
-/**
- * Measures true physical millimeter wall thickness by raycasting inward along -normal from
- * sampled surface vertices against opposite backfaces of the solid mesh, flagging <1.0mm
- * crimson, 1.0-1.6mm amber, 1.6-2.4mm cyan, and >2.4mm safe slate.
- */
-export function applyWallThicknessHeatmap(
-  mesh: THREE.Mesh,
-  minRecommendedMm = 1.2,
-): WallThicknessSummary {
-  const geometry = mesh.geometry;
-  if (!geometry.getAttribute("normal")) {
-    geometry.computeVertexNormals();
-  }
-  const pos = geometry.getAttribute("position");
-  const norm = geometry.getAttribute("normal");
-  const colors = new Float32Array(pos.count * 3);
-
-  geometry.computeBoundingBox();
-  const box = geometry.boundingBox;
-  const span = box
-    ? Math.max(4, box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z)
-    : 40;
-  // Adaptive spatial quantization (~180 unique raycasts max per mesh) keeps wall-thickness analysis < 80ms even on 30k-tri Manifold meshes.
-  const cellStep = Math.max(2.5, span / 14);
-  const invCell = 1 / cellStep;
-
-  const probeMat = new THREE.MeshBasicMaterial({ side: THREE.BackSide });
-  const probeMesh = new THREE.Mesh(geometry, probeMat);
-  const raycaster = new THREE.Raycaster();
-  const origin = new THREE.Vector3();
-  const inward = new THREE.Vector3();
-
-  const colorCritical = new THREE.Color("#ef4444");
-  const colorMarginal = new THREE.Color("#f59e0b");
-  const colorGood = new THREE.Color("#06b6d4");
-  const colorSolid = new THREE.Color("#475569");
-
-  const samples: number[] = [];
-  let thinVerts = 0;
-  const cellCache = new Map<string, number>();
-
-  for (let i = 0; i < pos.count; i += 1) {
-    const px = pos.getX(i);
-    const py = pos.getY(i);
-    const pz = pos.getZ(i);
-    const nx = norm.getX(i);
-    const ny = norm.getY(i);
-    const nz = norm.getZ(i);
-
-    const key = `${Math.round(px * invCell)},${Math.round(py * invCell)},${Math.round(pz * invCell)},${Math.round(nx)},${Math.round(ny)},${Math.round(nz)}`;
-    let thickness = cellCache.get(key);
-    if (thickness === undefined) {
-      inward.set(-nx, -ny, -nz).normalize();
-      origin.set(px, py, pz).addScaledVector(inward, 0.12);
-      raycaster.set(origin, inward);
-      raycaster.near = 0.04;
-      raycaster.far = 160;
-      const hits = raycaster.intersectObject(probeMesh, false);
-      thickness = hits[0] ? hits[0].distance + 0.12 : 12;
-      cellCache.set(key, thickness);
-      samples.push(thickness);
-    }
-
-    let c = colorSolid;
-    if (thickness < minRecommendedMm) {
-      thinVerts += 1;
-      c = colorCritical;
-    } else if (thickness < minRecommendedMm + 0.6) {
-      c = colorMarginal;
-    } else if (thickness < 2.6) {
-      c = colorGood;
-    }
-    colors[i * 3] = c.r;
-    colors[i * 3 + 1] = c.g;
-    colors[i * 3 + 2] = c.b;
-  }
-
-  probeMat.dispose();
-  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-
-  samples.sort((a, b) => a - b);
-  const minThicknessMm =
-    samples.length > 0 ? Number(samples[Math.floor(samples.length * 0.05)]!.toFixed(2)) : 0;
-  const medianThicknessMm =
-    samples.length > 0 ? Number(samples[Math.floor(samples.length * 0.5)]!.toFixed(2)) : 0;
-  const thinAreaPercent = pos.count > 0 ? Number(((thinVerts / pos.count) * 100).toFixed(1)) : 0;
-
-  return {
-    minThicknessMm,
-    medianThicknessMm,
-    thinAreaPercent,
-    passed: thinAreaPercent < 5 && minThicknessMm >= minRecommendedMm * 0.75,
-  };
 }
 
 export interface OverhangSummary {
@@ -1758,7 +1531,7 @@ function scoreMeshOrientation(
   };
 }
 
-function flatLayRotationForPart(
+export function flatLayRotationForPart(
   part: Build3DPart,
   compiledMesh?: CompiledManifoldMesh | undefined,
   autoOrient = true,
@@ -1791,6 +1564,20 @@ function flatLayRotationForPart(
     return { rotation: [0, 0, 90], footprintX: h, heightY: w, footprintZ: d };
   }
   return { rotation: [0, 0, 0], footprintX: w, heightY: h, footprintZ: d };
+}
+
+/** Where the middle of a part ends up when it is turned by quarter turns around its origin. */
+function turnedCentre(
+  mesh: CompiledManifoldMesh | undefined,
+  rotDeg: readonly [number, number, number],
+): THREE.Vector3 {
+  if (!mesh) return new THREE.Vector3();
+  const { min, max } = mesh.localBounds;
+  const [x, y, z] = rotDeg.map((degrees) => degrees * DEG_TO_RAD);
+  return new THREE.Vector3(...min)
+    .add(new THREE.Vector3(...max))
+    .multiplyScalar(0.5)
+    .applyEuler(new THREE.Euler(x, y, z));
 }
 
 function packPartsIntoPlates(
@@ -1868,13 +1655,20 @@ function packPartsIntoPlates(
     }
     const offsetX = Number.isFinite(minX + maxX) ? (minX + maxX) / 2 : 0;
     const offsetZ = Number.isFinite(minZ + maxZ) ? (minZ + maxZ) / 2 : 0;
-    const placedParts: Build3DPart[] = items.map((item) => ({
-      ...item.part,
-      parentId: undefined,
-      position: [item.x - offsetX, item.heightY / 2, item.z - offsetZ],
-      rotation: item.rotation,
-      motion: undefined,
-    }));
+    const placedParts: Build3DPart[] = items.map((item) => {
+      const centre = turnedCentre(compiledMeshes?.get(item.part.id), item.rotation);
+      return {
+        ...item.part,
+        parentId: undefined,
+        position: [
+          item.x - offsetX - centre.x,
+          item.heightY / 2 - centre.y,
+          item.z - offsetZ - centre.z,
+        ],
+        rotation: item.rotation,
+        motion: undefined,
+      };
+    });
     const plateWidth = Number.isFinite(maxX - minX) ? maxX - minX : 0;
     const plateDepth = Number.isFinite(maxZ - minZ) ? maxZ - minZ : 0;
     const fitsBed = plateWidth <= bedMm[0] && plateDepth <= bedMm[1] && maxH <= bedMm[2];
@@ -1974,147 +1768,8 @@ export function computeMeshVolumeMm3(geometry: THREE.BufferGeometry): number {
   return Math.abs(volume6) / 6;
 }
 
-export interface PartMetric {
-  readonly id: string;
-  readonly name: string;
-  readonly group: string;
-  readonly fabrication: Build3DPartFabrication;
-  readonly shape: string;
-  readonly color: string;
-  readonly size: readonly [number, number, number];
-  readonly volumeCm3: number;
-}
-
-export interface SpecMetrics {
-  readonly widthMm: number;
-  readonly heightMm: number;
-  readonly depthMm: number;
-  readonly totalVolumeCm3: number;
-  readonly printableVolumeCm3: number;
-  readonly estimatedFilamentGrams: number;
-  readonly estimatedPrintMinutes: number;
-  readonly parts: ReadonlyArray<PartMetric>;
-}
-
-function approximatePartVolumeMm3(part: Build3DPart): number {
-  const [w, h, d] = part.size;
-  const count = expandPatternInstances(part.pattern).length;
-  let vol: number;
-  switch (part.shape) {
-    case "cylinder":
-    case "capsule":
-    case "lathe":
-      vol = Math.PI * (w / 2) ** 2 * h;
-      break;
-    case "tube": {
-      const outer = Math.PI * (w / 2) ** 2;
-      const inner = Math.PI * (part.innerRadius ?? w * 0.25) ** 2;
-      vol = Math.max(1, outer - inner) * d;
-      break;
-    }
-    case "sphere":
-      vol = (4 / 3) * Math.PI * (Math.max(w, h, d) / 2) ** 3;
-      break;
-    case "cone":
-      vol = (1 / 3) * Math.PI * (w / 2) ** 2 * h;
-      break;
-    case "wedge":
-      vol = w * h * d * 0.5;
-      break;
-    case "torus": {
-      const r = Math.min(w, h, d) * 0.22;
-      const R = Math.max(r, w / 2 - r);
-      vol = 2 * Math.PI ** 2 * R * r ** 2;
-      break;
-    }
-    case "rounded-rect":
-    case "box":
-    case "extrude":
-    default:
-      vol = w * h * d * 0.92;
-      break;
-  }
-  if (part.cutouts) {
-    for (const c of part.cutouts) {
-      if (c.op === "subtract" || c.op === undefined) {
-        const cCount = expandPatternInstances(c.pattern).length;
-        vol -= c.size[0] * c.size[1] * c.size[2] * 0.6 * cCount;
-      }
-    }
-  }
-  return Math.max(10, vol * count);
-}
-
-export function computeSpecMetrics(
-  spec: Build3DSpec,
-  compiledMeshes?: ReadonlyMap<string, CompiledManifoldMesh> | null,
-): SpecMetrics {
-  const localBoundsByPartId = compiledMeshes
-    ? new Map(Array.from(compiledMeshes.entries()).map(([id, mesh]) => [id, mesh.localBounds]))
-    : undefined;
-  const worldMap = resolveSpecWorldTransforms(spec, localBoundsByPartId);
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
-
-  let totalVolumeCm3 = 0;
-  let printableVolumeCm3 = 0;
-  const parts: PartMetric[] = [];
-
-  for (const part of spec.parts) {
-    const resolved = worldMap.get(part.id);
-    if (resolved) {
-      minX = Math.min(minX, resolved.worldAabb.min[0]);
-      maxX = Math.max(maxX, resolved.worldAabb.max[0]);
-      minY = Math.min(minY, resolved.worldAabb.min[1]);
-      maxY = Math.max(maxY, resolved.worldAabb.max[1]);
-      minZ = Math.min(minZ, resolved.worldAabb.min[2]);
-      maxZ = Math.max(maxZ, resolved.worldAabb.max[2]);
-    }
-
-    const fabrication = inferPartFabrication(part, spec.fabrication);
-    const compiled = compiledMeshes?.get(part.id);
-    const cached = geometryCache.get(partGeometryKey(part));
-    const volMm3 = compiled
-      ? Math.max(10, compiled.volumeMm3)
-      : cached
-        ? Math.max(10, computeMeshVolumeMm3(cached.geometry))
-        : approximatePartVolumeMm3(part);
-    const volumeCm3 = volMm3 / 1000;
-    totalVolumeCm3 += volumeCm3;
-    if (fabrication === "3d-print") {
-      printableVolumeCm3 += volumeCm3;
-    }
-    parts.push({
-      id: part.id,
-      name: part.name,
-      group: part.group ?? "Assembly",
-      fabrication,
-      shape: part.shape,
-      color: part.color,
-      size: part.size,
-      volumeCm3,
-    });
-  }
-
-  const widthMm = Number.isFinite(maxX - minX) ? Math.max(0, maxX - minX) : 0;
-  const heightMm = Number.isFinite(maxY - minY) ? Math.max(0, maxY - minY) : 0;
-  const depthMm = Number.isFinite(maxZ - minZ) ? Math.max(0, maxZ - minZ) : 0;
-  const effectivePrintableCm3 = printableVolumeCm3 > 0 ? printableVolumeCm3 : totalVolumeCm3;
-  const estimatedFilamentGrams = Math.max(1, Math.round(effectivePrintableCm3 * 0.42 * 1.24));
-  const estimatedPrintMinutes = Math.max(10, Math.round(estimatedFilamentGrams * 2.4));
-
-  return {
-    widthMm,
-    heightMm,
-    depthMm,
-    totalVolumeCm3,
-    printableVolumeCm3,
-    estimatedFilamentGrams,
-    estimatedPrintMinutes,
-    parts,
-  };
+/** The exact volume of a part that has been drawn from its description, not from a compiled mesh. */
+export function drawnPartVolumeMm3(part: Build3DPart): number | null {
+  const drawn = geometryCache.get(partGeometryKey(part));
+  return drawn ? computeMeshVolumeMm3(drawn.geometry) : null;
 }
