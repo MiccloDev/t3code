@@ -174,9 +174,12 @@ it("compiles and renders lazy OpenCASCADE B-Rep cad.brep builds with analytic ed
     .click();
   await expect.element(screen.getByText("Studio-01 CNC Audio DAC", { exact: true })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "DFM: OK", exact: true })).toBeVisible();
-  await screen.getByRole("button", { name: "Photo Render", exact: true }).click();
-  await expect.element(screen.getByText(/Path-Tracing|Photo Render ·/).first()).toBeVisible();
-  await screen.getByRole("button", { name: "Photo Render", exact: true }).click();
+  const photoRender = screen.getByRole("button", { name: "Photo Render", exact: true });
+  const photoStatus = screen.getByText(/Photo Render(\.\.\.| ·| needs)/);
+  await photoRender.click();
+  await expect.element(photoStatus).toBeVisible();
+  await photoRender.click();
+  await expect.element(photoStatus).not.toBeInTheDocument();
 });
 
 it("keeps the model and its editors open while a CAD change builds or fails", async () => {

@@ -74,6 +74,7 @@ import {
   type Build3DChangePin,
   type Build3DGizmoMode,
   type Build3DMeasurement,
+  type Build3DPhotoProgress,
   type Build3DSectionAxis,
   type Build3DToolMode,
   type Build3DViewportHandle,
@@ -241,8 +242,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
   // Editor state
   const [studioPreset, setStudioPreset] = useState<Build3DStudioPreset>("studio");
   const [pathTrace, setPathTrace] = useState(false);
-  const [pathTraceSamples, setPathTraceSamples] = useState(0);
-  const [pathTraceMaxSamples, setPathTraceMaxSamples] = useState(96);
+  const [photoProgress, setPhotoProgress] = useState<Build3DPhotoProgress>("preparing");
   const [turntable, setTurntable] = useState(false);
   const [showCenterOfMass, setShowCenterOfMass] = useState(false);
   const [toolMode, setToolMode] = useState<Build3DToolMode>("select");
@@ -507,7 +507,6 @@ export function Build3DPanel(props: Build3DPanelProps) {
     setCodeDrawerOpen(false);
     setDfmDrawerOpen(false);
     setPathTrace(false);
-    setPathTraceSamples(0);
     if (tab !== "try") {
       setPlayingMotion(false);
       setMotion((state) => ({ ...state, spinningIds: UNTOUCHED.spinningIds }));
@@ -515,21 +514,17 @@ export function Build3DPanel(props: Build3DPanelProps) {
   };
 
   const togglePathTrace = () => {
-    setPathTrace((prev) => {
-      const next = !prev;
-      if (next) {
-        setWireframe(false);
-        setXray(false);
-        setComparePrevious(false);
-        setGizmoMode("none");
-        setToolMode("select");
-        setAnalysisMode("none");
-        setPathTraceSamples(0);
-      } else {
-        setPathTraceSamples(0);
-      }
-      return next;
-    });
+    setPathTrace(!pathTrace);
+    if (pathTrace) return;
+    setPhotoProgress("preparing");
+    setWireframe(false);
+    setXray(false);
+    setComparePrevious(false);
+    setGizmoMode("none");
+    setToolMode("select");
+    setAnalysisMode("none");
+    setTurntable(false);
+    setPlayingMotion(false);
   };
 
   const triggerCameraPreset = (preset: Build3DCameraPreset) => {
@@ -690,6 +685,22 @@ export function Build3DPanel(props: Build3DPanelProps) {
   const massProperties = shownModel?.massProperties ?? null;
   const clearanceReport = checks?.clearanceReport ?? null;
 
+  const photoStatus =
+    photoProgress === "preparing"
+      ? gt`Preparing Photo Render...`
+      : photoProgress === "failed"
+        ? gt`Photo Render needs a working graphics card`
+        : photoProgress < 1
+          ? gt`Photo Render · ${{ percent: Math.round(photoProgress * 100) }}%`
+          : gt`Photo Render · Finished`;
+  const photoPill =
+    pathTrace && !props.isAgentWorking ? (
+      <div className="inline-flex items-center gap-1.5 rounded-full border border-primary/40 bg-card/90 px-3 py-1 text-xs font-medium text-foreground tabular-nums shadow-lg">
+        <ApertureIcon className="size-3 text-primary" />
+        {photoStatus}
+      </div>
+    ) : null;
+
   const viewport = (
     <Build3DViewport
       key="viewport"
@@ -702,10 +713,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
       mode={activeTab === "try" ? "try" : "editor"}
       studioPreset={studioPreset}
       pathTrace={pathTrace}
-      onPathTraceSamples={(n, max) => {
-        setPathTraceSamples((prev) => (prev === n ? prev : n));
-        setPathTraceMaxSamples((prev) => (prev === max ? prev : max));
-      }}
+      onPhotoProgress={setPhotoProgress}
       turntable={turntable}
       showCenterOfMass={showCenterOfMass}
       tryScene={tryScene}
@@ -1206,7 +1214,10 @@ export function Build3DPanel(props: Build3DPanelProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setTurntable((prev) => !prev)}
+                  onClick={() => {
+                    setTurntable((prev) => !prev);
+                    setPathTrace(false);
+                  }}
                   aria-label={gt`Turntable showcase`}
                   className={cn(
                     "rounded p-1 transition-colors",
@@ -1304,6 +1315,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
                   {gt`Parts`}
                 </button>
               </div>
+              {photoPill}
 
               {/* Live Parametric Customizer Sliders Drawer */}
               {customizeDrawerOpen && paramDefs.length > 0 ? (
@@ -1670,15 +1682,9 @@ export function Build3DPanel(props: Build3DPanelProps) {
             </div>
           ) : null}
 
-          {/* Live GPU Path-Tracing convergence pill */}
-          {pathTrace && !props.isAgentWorking ? (
-            <div className="pointer-events-none absolute bottom-16 left-3 z-10">
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-primary/40 bg-card/90 px-3 py-1 font-mono text-2xs font-medium text-foreground shadow-lg backdrop-blur">
-                <ApertureIcon className="size-3 text-primary" />
-                {pathTraceSamples >= pathTraceMaxSamples
-                  ? gt`Photo Render · ${{ count: pathTraceSamples }} samples · Converged`
-                  : gt`Path-Tracing · ${{ count: pathTraceSamples }} / ${{ max: pathTraceMaxSamples }} samples`}
-              </div>
+          {activeTab === "try" && photoPill ? (
+            <div className="pointer-events-none absolute top-3 left-1/2 z-10 -translate-x-1/2">
+              {photoPill}
             </div>
           ) : null}
 
@@ -1956,7 +1962,10 @@ export function Build3DPanel(props: Build3DPanelProps) {
             <Build3DTryControls
               spec={spec}
               playing={playingMotion}
-              onPlayingChange={setPlayingMotion}
+              onPlayingChange={(playing) => {
+                setPathTrace(false);
+                setPlayingMotion(playing);
+              }}
               onRestart={() => {
                 setPlayingMotion(false);
                 setMotion(UNTOUCHED);

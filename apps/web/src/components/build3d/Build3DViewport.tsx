@@ -51,7 +51,7 @@ import {
   type Build3DMotionState,
 } from "./build3dMotion";
 import { createHoverOutline, type HoverOutline } from "./build3dOutline";
-import { createStudioPathTracer, type PathTracerHandle } from "./build3dPathTracer";
+import { createPhotoRender, type PhotoRender } from "./build3dPathTracer";
 import { findLabelSpots, labelFrameOf, movableEntryOf } from "./build3dPicking";
 import {
   computePartOverlaps,
@@ -81,6 +81,8 @@ export type Build3DToolMode = "select" | "measure" | "section" | "change";
 export type Build3DGizmoMode = "none" | "translate" | "rotate";
 export type Build3DSectionAxis = "x" | "y" | "z";
 export type Build3DAnalysisMode = "none" | "stress" | "overhang" | "thickness" | "clearance";
+/** How much of the photo is done, from 0 to 1, once it can be taken. */
+export type Build3DPhotoProgress = "preparing" | "failed" | number;
 
 export interface Build3DMeasurement {
   readonly p1: readonly [number, number, number];
@@ -155,7 +157,7 @@ export interface Build3DViewportProps {
   /** The same along the top of the view. */
   readonly toolbarRef?: RefObject<HTMLElement | null> | undefined;
   readonly onSelectPart: (partId: string | null) => void;
-  readonly onPathTraceSamples?: ((samples: number, maxSamples: number) => void) | undefined;
+  readonly onPhotoProgress?: ((progress: Build3DPhotoProgress) => void) | undefined;
   readonly onTransformPart?:
     | ((
         partId: string,
@@ -220,11 +222,12 @@ interface ThreeRuntime {
   entries: ReadonlyArray<BuiltPartEntry>;
   exits: ReadonlyMap<string, PartExit>;
   displayStateByPartId: Map<string, string>;
-  pathTracer: PathTracerHandle | null;
-  pathTraceKey: string | null;
-  pathTraceGeneration: number;
-  lastReportedSamples: number;
-  pathTraceYieldTimer: number | null;
+  photo: PhotoRender | null;
+  /** The parts may stand differently since the photo was posed. */
+  photoStale: boolean;
+  photoProgress: Build3DPhotoProgress;
+  /** Something asked for a new frame since the normal view was drawn. */
+  viewStale: boolean;
   layerToolpathPoints: Array<readonly [number, number, number]>;
   nozzleProgress: number;
   layerContourGeneration: number;
@@ -1396,6 +1399,9 @@ function createStudioPostprocessing(
       },
     );
     const composer = new EffectComposer(renderer, msaaTarget);
+    // The scene goes into the other one. This only gets finished pictures, with no edges to smooth.
+    composer.renderTarget1.samples = 0;
+    composer.renderTarget1.depthBuffer = false;
     composer.setPixelRatio(pixelRatio);
     composer.setSize(width, height);
     composer.addPass(new RenderPass(scene, camera));
@@ -1609,14 +1615,20 @@ export function Build3DViewport(props: Build3DViewportProps) {
       return true;
     };
 
-    const renderFrame = (currentProps: Build3DViewportProps, forcePathTrace = false): number => {
-      if (currentProps.pathTrace && runtime.pathTracer) {
-        const res = runtime.pathTracer.renderSample(forcePathTrace);
-        if (res.samples !== runtime.lastReportedSamples) {
-          runtime.lastReportedSamples = res.samples;
-          currentProps.onPathTraceSamples?.(res.samples, runtime.pathTracer.getMaxSamples());
-        }
-        return res.durationMs;
+    let hasBuffers = true;
+    /** Gives the buffers of the normal view back until its next frame: 700 MB of a large window. */
+    const freeBuffers = () => {
+      if (!hasBuffers) return;
+      hasBuffers = false;
+      composer?.setSize(1, 1);
+      // Nothing else is sent until then, and what waits here still takes up the memory.
+      renderer.getContext().flush();
+    };
+    const renderFrame = (currentProps: Build3DViewportProps): void => {
+      if (!hasBuffers) {
+        const { x, y } = renderer.getSize(new THREE.Vector2());
+        composer?.setSize(x, y);
+        hasBuffers = true;
       }
       if (bloomPass) {
         // Restrict HDR bloom to dark Editor/Assembly backdrops so light Studio/Workbench sweeps stay crisp and fog-free.
@@ -1632,7 +1644,12 @@ export function Build3DViewport(props: Build3DViewportProps) {
       } else {
         renderer.render(scene, camera);
       }
-      return 0;
+    };
+
+    const reportPhoto = (progress: Build3DPhotoProgress) => {
+      if (progress === runtime.photoProgress) return;
+      runtime.photoProgress = progress;
+      latestPropsRef.current.onPhotoProgress?.(progress);
     };
 
     const runtime: ThreeRuntime = {
@@ -1680,11 +1697,10 @@ export function Build3DViewport(props: Build3DViewportProps) {
       entries: [],
       exits: new Map(),
       displayStateByPartId: new Map(),
-      pathTracer: null,
-      pathTraceKey: null,
-      pathTraceGeneration: 0,
-      lastReportedSamples: -1,
-      pathTraceYieldTimer: null,
+      photo: null,
+      photoStale: true,
+      photoProgress: "preparing",
+      viewStale: true,
       layerToolpathPoints: [],
       nozzleProgress: 0,
       layerContourGeneration: 0,
@@ -1709,7 +1725,10 @@ export function Build3DViewport(props: Build3DViewportProps) {
       framedExplodeAmount: 0,
       disposed: false,
       measureAnchor: null,
-      requestRender: () => frames.request(),
+      requestRender: () => {
+        runtime.viewStale = true;
+        frames.request();
+      },
       refreshTryScene: () => {
         if (latestPropsRef.current.mode !== "try") return;
         dressTryScene(runtime, latestPropsRef.current);
@@ -1734,6 +1753,7 @@ export function Build3DViewport(props: Build3DViewportProps) {
       if (runtime.awaitingDesk && wantsDesk(runtime, currentProps)) return false;
       if (runtime.lookChanged) {
         runtime.lookChanged = false;
+        runtime.photoStale = true;
         if (composer && gtaoPass && shouldUseComposer(currentProps)) {
           const effects = [gtaoPass.gtaoMaterial, gtaoPass.pdMaterial];
           requestShaders(renderer, scene, camera, composer.renderTarget1, effects);
@@ -1749,6 +1769,9 @@ export function Build3DViewport(props: Build3DViewportProps) {
       controls.autoRotateSpeed = 1.65;
       const needsDamp = controls.update(dt);
 
+      const { photo } = runtime;
+      // A photo is of one moment, so wheels that turn by themselves stand still for it.
+      const isPosing = photo?.isReady() ?? false;
       let motionMoving = false;
       const lerpAlpha = 1 - Math.exp(-15 * dt);
       const playing = currentProps.mode === "try" && runtime.playing;
@@ -1761,7 +1784,7 @@ export function Build3DViewport(props: Build3DViewportProps) {
       for (const entry of runtime.entries) {
         const { motion, id } = entry.part;
         if (!motion) continue;
-        if (motion.type === "spin" && isSpinning(currentProps, id)) {
+        if (motion.type === "spin" && !isPosing && isSpinning(currentProps, id)) {
           runtime.spunAngles[id] =
             (runtime.spunAngles[id] ?? 0) + (dt * Math.PI * (motion.rpm ?? 30)) / 30;
         }
@@ -1775,16 +1798,13 @@ export function Build3DViewport(props: Build3DViewportProps) {
             : motionValueOf(entry.part, currentProps.motion.values);
         const cur = runtime.animatedMotion[id] ?? target;
         const diff = target - cur;
-        if (Math.abs(diff) > 0.002) {
-          runtime.animatedMotion[id] = cur + diff * lerpAlpha;
-          motionMoving = true;
-        } else {
-          runtime.animatedMotion[id] = target;
-        }
+        runtime.animatedMotion[id] = Math.abs(diff) > 0.002 ? cur + diff * lerpAlpha : target;
+        // The last step counts too: parts come to rest exactly where a photo has seen them.
+        if (diff !== 0) motionMoving = true;
       }
 
       const spinningNow =
-        currentProps.mode === "try" && (runtime.playing || runtime.hasActiveSpinners);
+        !isPosing && currentProps.mode === "try" && (runtime.playing || runtime.hasActiveSpinners);
 
       if (spinningNow || motionMoving) {
         updatePartTransforms(runtime, currentProps);
@@ -1810,26 +1830,51 @@ export function Build3DViewport(props: Build3DViewportProps) {
         );
       }
 
-      if (needsDamp && runtime.pathTracer) {
-        runtime.pathTracer.syncCamera();
-      }
-
       const near = Math.max(0.5, camera.position.distanceTo(controls.target) * 0.02);
       if (Math.abs(near - camera.near) > camera.near * 0.1) {
         camera.near = near;
         camera.updateProjectionMatrix();
       }
       if (runtime.deskShown) runtime.desk?.follow(camera);
-      const frameDurationMs = renderFrame(currentProps);
-      if (runtime.hovered && currentProps.mode === "try" && !currentProps.pathTrace) {
-        runtime.outline.render(scene, camera, runtime.hovered.group);
+      // A view that was let go glides on for seconds by less than a pixel, which spoils no photo.
+      const isMoving = motionMoving || turntableOn || (needsDamp && !photo?.isAimed());
+      let photoProgress = 1;
+      if (photo && isPosing) {
+        if (isMoving) {
+          photo.hide();
+          runtime.photoStale = true;
+          photoProgress = 0;
+        } else {
+          if (runtime.photoStale) {
+            runtime.photoStale = false;
+            photo.pose({
+              entries: runtime.entries,
+              unlitIds: currentProps.motion.unlitIds,
+              box: runtime.assemblyBox,
+              radius: runtime.assemblyRadius,
+              studioPreset: currentProps.studioPreset ?? "studio",
+              isLightScene: currentProps.mode === "try",
+            });
+          }
+          photoProgress = photo.refine(dt);
+        }
+        reportPhoto(Math.floor(photoProgress * 20) / 20);
+      }
+      // Until the photo shows, the normal view stands still behind it: the time goes to the photo.
+      if (!photo?.isShown() && (!isPosing || isMoving || runtime.viewStale)) {
+        runtime.viewStale = false;
+        renderFrame(currentProps);
+        if (runtime.hovered && currentProps.mode === "try") {
+          runtime.outline.render(scene, camera, runtime.hovered.group);
+        }
+      } else {
+        freeBuffers();
       }
       const readout = currentProps.motionReadoutRef?.current;
       const moved = runtime.entries.find(({ part }) => part.id === currentProps.movedPartId);
       if (readout && moved) readout.textContent = describeMotion(runtime, moved.part);
       syncViewCubeDom(container.querySelector<HTMLDivElement>("[data-build3d-viewcube]"), camera);
 
-      const isMoving = motionMoving || needsDamp || turntableOn;
       if (isMoving) runtime.labelsStale = true;
       runtime.labelsAgeSeconds += dt;
       // Finding them takes part of a frame, so not while someone turns the view.
@@ -1903,21 +1948,7 @@ export function Build3DViewport(props: Build3DViewportProps) {
         if (anchor) placeLabel(element, anchor, null);
       }
 
-      const pathTracingMore =
-        Boolean(currentProps.pathTrace) &&
-        runtime.pathTracer !== null &&
-        !runtime.pathTracer.isConverged();
-
-      if (spinningNow || motionMoving || needsDamp || turntableOn || nozzleMoving) return true;
-      if (!pathTracingMore) return false;
-      if (frameDurationMs <= 32) return true;
-      if (runtime.pathTraceYieldTimer === null) {
-        runtime.pathTraceYieldTimer = window.setTimeout(() => {
-          runtime.pathTraceYieldTimer = null;
-          runtime.requestRender();
-        }, 18);
-      }
-      return false;
+      return isMoving || spinningNow || nozzleMoving || photoProgress < 1;
     });
     runtime.outline.setSize(width, height);
 
@@ -1955,10 +1986,14 @@ export function Build3DViewport(props: Build3DViewportProps) {
               resolve(null);
               return;
             }
+            if (runtime.photo?.isShown()) {
+              runtime.photo.capture().toBlob(resolve, "image/png");
+              return;
+            }
             const clean = captureOpts?.studioClean === true;
             const prevGuides = guides.visible;
             if (clean) guides.visible = false;
-            renderFrame(latestPropsRef.current, true);
+            renderFrame(latestPropsRef.current);
             renderer.domElement.toBlob((blob) => {
               if (clean) {
                 guides.visible = prevGuides;
@@ -1979,7 +2014,7 @@ export function Build3DViewport(props: Build3DViewportProps) {
       renderer.setSize(w, h);
       composer?.setSize(w, h);
       runtime.outline.setSize(w, h);
-      runtime.pathTracer?.resize(w, h);
+      runtime.photo?.resize();
       runtime.refreshTryScene();
       if (!runtime.cameraMoved && runtime.assemblyRoot) {
         frameModel(runtime, latestPropsRef.current);
@@ -1987,8 +2022,7 @@ export function Build3DViewport(props: Build3DViewportProps) {
       runtime.requestRender();
     });
     const handleControlsChange = () => {
-      if (runtime.pathTracer) runtime.pathTracer.syncCamera();
-      runtime.requestRender();
+      if (!runtime.photo?.isAimed()) runtime.requestRender();
     };
     const handleControlsStart = () => {
       runtime.cameraMoved = true;
@@ -2236,10 +2270,6 @@ export function Build3DViewport(props: Build3DViewportProps) {
         latestPropsRef.current.viewportHandleRef.current = null;
       }
       frames.stop();
-      if (runtime.pathTraceYieldTimer !== null) {
-        window.clearTimeout(runtime.pathTraceYieldTimer);
-        runtime.pathTraceYieldTimer = null;
-      }
       stopResize();
       controls.removeEventListener("change", handleControlsChange);
       controls.removeEventListener("start", handleControlsStart);
@@ -2253,10 +2283,6 @@ export function Build3DViewport(props: Build3DViewportProps) {
       renderer.domElement.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
-      if (runtime.pathTracer) {
-        runtime.pathTracer.dispose();
-        runtime.pathTracer = null;
-      }
       if (runtime.assemblyRoot) {
         scene.remove(runtime.assemblyRoot);
         disposeObjectTree(runtime.assemblyRoot);
@@ -2307,8 +2333,6 @@ export function Build3DViewport(props: Build3DViewportProps) {
     runtime.assemblyRoot = root;
     runtime.entries = entries;
     runtime.exits = explodeParts(entries);
-    // Photo Render draws from its own copy of the parts, so it starts over.
-    runtime.pathTraceKey = null;
     runtime.hover(null);
     runtime.scene.add(root);
 
@@ -2461,82 +2485,38 @@ export function Build3DViewport(props: Build3DViewportProps) {
     runtime.requestRender();
   }, [props]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lazily builds/disposes progressive GPU PathTracer when Photo Render mode is active
+  const wantsPhoto = props.pathTrace === true && (props.mode === "editor" || props.mode === "try");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the second WebGL canvas that Photo Render draws on while it is on
   useEffect(() => {
     const runtime = runtimeRef.current;
-    if (!runtime || runtime.disposed) return;
-    const wantsPathTrace =
-      Boolean(props.pathTrace) && (props.mode === "editor" || props.mode === "try");
-    const ptKey = wantsPathTrace
-      ? `${props.mode}:${props.spec.title}:${props.spec.parts.length}:${props.compiledMeshes?.size ?? 0}:${props.studioPreset ?? "studio"}:${props.explodeAmount.toFixed(2)}`
-      : null;
-
-    if (!wantsPathTrace || !ptKey) {
-      if (runtime.pathTracer) {
-        runtime.pathTraceGeneration += 1;
-        runtime.pathTracer.dispose();
-        runtime.pathTracer = null;
-        runtime.pathTraceKey = null;
-        runtime.lastReportedSamples = -1;
-        latestPropsRef.current.onPathTraceSamples?.(0, 96);
-        runtime.requestRender();
-      }
-      return;
-    }
-
-    if (runtime.pathTraceKey === ptKey && runtime.pathTracer) {
-      runtime.requestRender();
-      return;
-    }
-
-    runtime.pathTraceGeneration += 1;
-    const gen = runtime.pathTraceGeneration;
-    runtime.pathTraceKey = ptKey;
-    runtime.lastReportedSamples = -1;
-    if (runtime.pathTracer) {
-      runtime.pathTracer.dispose();
-      runtime.pathTracer = null;
-    }
-    const studioPreset = props.studioPreset ?? "studio";
-    const isLightScene = props.mode === "try";
-    void createStudioPathTracer({
-      renderer: runtime.renderer,
+    const container = containerRef.current;
+    if (!wantsPhoto || !runtime || !container) return;
+    const photo = createPhotoRender({
+      host: container,
       camera: runtime.camera,
-      entries: runtime.entries,
-      assemblyBox: runtime.assemblyBox,
-      assemblyRadius: runtime.assemblyRadius,
-      studioPreset,
-      isLightScene,
-    })
-      .then((handle) => {
-        if (runtime.disposed || runtime.pathTraceGeneration !== gen) {
-          handle.dispose();
-          return;
-        }
-        runtime.pathTracer = handle;
+      pixelRatio: runtime.renderer.getPixelRatio(),
+      onReady: runtime.requestRender,
+      onFail: (error) => {
+        console.warn("[Build3D] Photo Render stopped:", error);
+        latestPropsRef.current.onPhotoProgress?.("failed");
         runtime.requestRender();
-      })
-      .catch((error: unknown) => {
-        console.warn("[Build3D] GPU PathTracer initialization failed:", error);
-        if (runtime.pathTraceGeneration === gen) {
-          runtime.pathTraceKey = null;
-        }
-      });
-  }, [
-    props.pathTrace,
-    props.mode,
-    props.spec,
-    props.compiledMeshes,
-    props.studioPreset,
-    props.explodeAmount,
-  ]);
+      },
+    });
+    runtime.photo = photo;
+    runtime.photoStale = true;
+    runtime.photoProgress = "preparing";
+    return () => {
+      runtime.photo = null;
+      photo.dispose();
+      runtime.requestRender();
+    };
+  }, [wantsPhoto]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves imperative Three.js camera on preset request
   useEffect(() => {
     const runtime = runtimeRef.current;
     if (!runtime || runtime.disposed || !props.cameraPresetRequest) return;
     frameModel(runtime, latestPropsRef.current, props.cameraPresetRequest.preset);
-    runtime.pathTracer?.syncCamera();
     runtime.requestRender();
   }, [props.cameraPresetRequest]);
 
@@ -2544,7 +2524,6 @@ export function Build3DViewport(props: Build3DViewportProps) {
     const runtime = runtimeRef.current;
     if (!runtime || runtime.disposed) return;
     frameModel(runtime, latestPropsRef.current, preset);
-    runtime.pathTracer?.syncCamera();
     runtime.requestRender();
   };
 
