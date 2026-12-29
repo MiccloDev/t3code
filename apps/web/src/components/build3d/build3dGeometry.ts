@@ -9,6 +9,7 @@ import {
   type CompiledManifoldMesh,
   type LayerToolpathResult,
 } from "@t3tools/shared/build3dManifold";
+import { measureMesh } from "@t3tools/shared/build3dMesh";
 import { msg } from "gt-react";
 import manifoldWasmUrl from "manifold-3d/manifold.wasm?url";
 import * as THREE from "three";
@@ -18,6 +19,7 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 import { m } from "~/i18n/messages";
 import { applyTriplanarBoxUVs, drawDisplayCanvas, getMaterialTextures } from "./build3dMaterials";
 import { raycastPart } from "./build3dPicking";
+import { layDown, turnedBounds } from "./build3dPrintSide";
 import {
   expandPatternInstances,
   inferPartFabrication,
@@ -88,6 +90,42 @@ export async function compileBuild3DModelAsync(
       massProperties: null,
     };
   }
+}
+
+const lastStretchOfMesh = new WeakMap<
+  CompiledManifoldMesh,
+  { readonly factors: string; readonly mesh: CompiledManifoldMesh }
+>();
+
+/** Gives the same object for the same size again, as a mesh that is new gets drawn anew. */
+function stretchMesh(
+  mesh: CompiledManifoldMesh,
+  by: readonly [number, number, number],
+): CompiledManifoldMesh {
+  const factors = by.join();
+  const last = lastStretchOfMesh.get(mesh);
+  if (last?.factors === factors) return last.mesh;
+  const { indices } = mesh;
+  const positions = mesh.positions.map((value, index) => value * by[index % 3]!);
+  const stretched = { positions, indices, ...measureMesh(positions, indices) };
+  lastStretchOfMesh.set(mesh, { factors, mesh: stretched });
+  return stretched;
+}
+
+/** The meshes of a model at the sizes that its parts have in `spec`, which a person may have edited. */
+export function resizeMeshes(
+  { spec: built, meshesByPartId }: CompiledBuild3DModel,
+  spec: Build3DSpec,
+): ReadonlyMap<string, CompiledManifoldMesh> {
+  const sizes = new Map(spec.parts.map((part) => [part.id, part.size]));
+  const resized = new Map(meshesByPartId);
+  for (const { id, size } of built?.parts ?? []) {
+    const mesh = meshesByPartId.get(id);
+    const next = sizes.get(id) ?? size;
+    if (!mesh || next.every((length, axis) => length === size[axis])) continue;
+    resized.set(id, stretchMesh(mesh, [next[0] / size[0], next[1] / size[1], next[2] / size[2]]));
+  }
+  return resized;
 }
 
 /** Checks started any sooner would hold up the next step of a slider that is being dragged. */
@@ -1398,6 +1436,7 @@ export interface PrintPlateLayout {
   readonly label: string;
   readonly color: string | null;
   readonly spec: Build3DSpec;
+  readonly heightMm: number;
   readonly fitsBed: boolean;
   readonly partCount: number;
 }
@@ -1405,136 +1444,6 @@ export interface PrintPlateLayout {
 export interface MultiPlateResult {
   readonly plates: ReadonlyArray<PrintPlateLayout>;
   readonly excludedNonPrintableCount: number;
-}
-
-const SIX_ORTHO_ROTATIONS: ReadonlyArray<readonly [number, number, number]> = [
-  [0, 0, 0],
-  [180, 0, 0],
-  [-90, 0, 0],
-  [90, 0, 0],
-  [0, 0, 90],
-  [0, 0, -90],
-];
-
-function scoreMeshOrientation(
-  mesh: CompiledManifoldMesh,
-  rotDeg: readonly [number, number, number],
-): {
-  readonly score: number;
-  readonly footprintX: number;
-  readonly heightY: number;
-  readonly footprintZ: number;
-} {
-  const q = new THREE.Quaternion().setFromEuler(
-    new THREE.Euler(rotDeg[0] * DEG_TO_RAD, rotDeg[1] * DEG_TO_RAD, rotDeg[2] * DEG_TO_RAD),
-  );
-  const pos = mesh.positions;
-  const idx = mesh.indices;
-  const v0 = new THREE.Vector3();
-  const v1 = new THREE.Vector3();
-  const v2 = new THREE.Vector3();
-  const ab = new THREE.Vector3();
-  const ac = new THREE.Vector3();
-  const cross = new THREE.Vector3();
-
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
-  for (let i = 0; i < pos.length; i += 3) {
-    v0.set(pos[i]!, pos[i + 1]!, pos[i + 2]!).applyQuaternion(q);
-    if (v0.x < minX) minX = v0.x;
-    if (v0.x > maxX) maxX = v0.x;
-    if (v0.y < minY) minY = v0.y;
-    if (v0.y > maxY) maxY = v0.y;
-    if (v0.z < minZ) minZ = v0.z;
-    if (v0.z > maxZ) maxZ = v0.z;
-  }
-
-  let overhangArea = 0;
-  let bedContactArea = 0;
-  const stride = Math.max(1, Math.floor(idx.length / 3 / 900)) * 3;
-  for (let t = 0; t < idx.length; t += stride) {
-    const i0 = idx[t]! * 3;
-    const i1 = idx[t + 1]! * 3;
-    const i2 = idx[t + 2]! * 3;
-    v0.set(pos[i0]!, pos[i0 + 1]!, pos[i0 + 2]!).applyQuaternion(q);
-    v1.set(pos[i1]!, pos[i1 + 1]!, pos[i1 + 2]!).applyQuaternion(q);
-    v2.set(pos[i2]!, pos[i2 + 1]!, pos[i2 + 2]!).applyQuaternion(q);
-    ab.subVectors(v1, v0);
-    ac.subVectors(v2, v0);
-    cross.crossVectors(ab, ac);
-    const area = cross.length() * 0.5;
-    if (area < 1e-5) continue;
-    const ny = cross.y / (area * 2);
-    const avgY = (v0.y + v1.y + v2.y) / 3;
-    if (ny < -0.7 && avgY <= minY + 0.65) {
-      bedContactArea += area;
-    } else if (ny < -0.64 && avgY > minY + 1.0) {
-      overhangArea += area;
-    }
-  }
-
-  const heightY = Math.max(0.2, maxY - minY);
-  const footprintX = Math.max(0.2, maxX - minX);
-  const footprintZ = Math.max(0.2, maxZ - minZ);
-  return {
-    score: overhangArea * 3.8 - bedContactArea * 0.9 + heightY * 4,
-    footprintX,
-    heightY,
-    footprintZ,
-  };
-}
-
-export function flatLayRotationForPart(
-  part: Build3DPart,
-  compiledMesh?: CompiledManifoldMesh | undefined,
-  autoOrient = true,
-): {
-  readonly rotation: readonly [number, number, number];
-  readonly footprintX: number;
-  readonly heightY: number;
-  readonly footprintZ: number;
-} {
-  if (autoOrient && compiledMesh && compiledMesh.indices.length >= 12) {
-    let best = {
-      rotation: SIX_ORTHO_ROTATIONS[0]!,
-      ...scoreMeshOrientation(compiledMesh, SIX_ORTHO_ROTATIONS[0]!),
-    };
-    for (let i = 1; i < SIX_ORTHO_ROTATIONS.length; i += 1) {
-      const rot = SIX_ORTHO_ROTATIONS[i]!;
-      const cand = scoreMeshOrientation(compiledMesh, rot);
-      if (cand.score < best.score) {
-        best = { rotation: rot, ...cand };
-      }
-    }
-    return best;
-  }
-
-  const [w, h, d] = part.size;
-  if (d <= h && d <= w && h > d * 1.15) {
-    return { rotation: [-90, 0, 0], footprintX: w, heightY: d, footprintZ: h };
-  }
-  if (w < h && w < d && h > w * 1.15) {
-    return { rotation: [0, 0, 90], footprintX: h, heightY: w, footprintZ: d };
-  }
-  return { rotation: [0, 0, 0], footprintX: w, heightY: h, footprintZ: d };
-}
-
-/** Where the middle of a part ends up when it is turned by quarter turns around its origin. */
-function turnedCentre(
-  mesh: CompiledManifoldMesh | undefined,
-  rotDeg: readonly [number, number, number],
-): THREE.Vector3 {
-  if (!mesh) return new THREE.Vector3();
-  const { min, max } = mesh.localBounds;
-  const [x, y, z] = rotDeg.map((degrees) => degrees * DEG_TO_RAD);
-  return new THREE.Vector3(...min)
-    .add(new THREE.Vector3(...max))
-    .multiplyScalar(0.5)
-    .applyEuler(new THREE.Euler(x, y, z));
 }
 
 function packPartsIntoPlates(
@@ -1552,18 +1461,21 @@ function packPartsIntoPlates(
   const maxD = Math.max(60, bedMm[1] - 16);
 
   const oriented = parts
-    .map((part) => ({
-      part,
-      ...flatLayRotationForPart(part, compiledMeshes?.get(part.id), autoOrient),
-    }))
-    .sort((a, b) => b.footprintZ - a.footprintZ);
+    .map((part) => {
+      const mesh = compiledMeshes?.get(part.id);
+      const turn = layDown(part, mesh, autoOrient);
+      const bounds = turnedBounds(part, mesh, turn);
+      const { x, y, z } = new THREE.Euler().setFromQuaternion(turn);
+      const rotation = [x / DEG_TO_RAD, y / DEG_TO_RAD, z / DEG_TO_RAD] as const;
+      return { part, rotation, bounds, size: bounds.getSize(new THREE.Vector3()) };
+    })
+    .sort((a, b) => b.size.z - a.size.z);
 
   interface PlacedItem {
     readonly part: Build3DPart;
     readonly rotation: readonly [number, number, number];
-    readonly footprintX: number;
-    readonly heightY: number;
-    readonly footprintZ: number;
+    readonly bounds: THREE.Box3;
+    readonly size: THREE.Vector3;
     readonly x: number;
     readonly z: number;
   }
@@ -1575,25 +1487,22 @@ function packPartsIntoPlates(
   let rowDepth = 0;
 
   for (const item of oriented) {
-    if (cursorX > 0 && cursorX + item.footprintX > maxW) {
+    const { size } = item;
+    if (cursorX > 0 && cursorX + size.x > maxW) {
       cursorX = 0;
       cursorZ += rowDepth + spacing;
       rowDepth = 0;
     }
-    if (current.length > 0 && cursorZ + item.footprintZ > maxD) {
+    if (current.length > 0 && cursorZ + size.z > maxD) {
       buckets.push(current);
       current = [];
       cursorX = 0;
       cursorZ = 0;
       rowDepth = 0;
     }
-    current.push({
-      ...item,
-      x: cursorX + item.footprintX / 2,
-      z: cursorZ + item.footprintZ / 2,
-    });
-    cursorX += item.footprintX + spacing;
-    rowDepth = Math.max(rowDepth, item.footprintZ);
+    current.push({ ...item, x: cursorX + size.x / 2, z: cursorZ + size.z / 2 });
+    cursorX += size.x + spacing;
+    rowDepth = Math.max(rowDepth, size.z);
   }
   if (current.length > 0) buckets.push(current);
 
@@ -1603,26 +1512,22 @@ function packPartsIntoPlates(
     let minZ = Infinity;
     let maxZ = -Infinity;
     let maxH = 0;
-    for (const item of items) {
-      minX = Math.min(minX, item.x - item.footprintX / 2);
-      maxX = Math.max(maxX, item.x + item.footprintX / 2);
-      minZ = Math.min(minZ, item.z - item.footprintZ / 2);
-      maxZ = Math.max(maxZ, item.z + item.footprintZ / 2);
-      maxH = Math.max(maxH, item.heightY);
+    for (const { x, z, size } of items) {
+      minX = Math.min(minX, x - size.x / 2);
+      maxX = Math.max(maxX, x + size.x / 2);
+      minZ = Math.min(minZ, z - size.z / 2);
+      maxZ = Math.max(maxZ, z + size.z / 2);
+      maxH = Math.max(maxH, size.y);
     }
     const offsetX = Number.isFinite(minX + maxX) ? (minX + maxX) / 2 : 0;
     const offsetZ = Number.isFinite(minZ + maxZ) ? (minZ + maxZ) / 2 : 0;
-    const placedParts: Build3DPart[] = items.map((item) => {
-      const centre = turnedCentre(compiledMeshes?.get(item.part.id), item.rotation);
+    const placedParts: Build3DPart[] = items.map(({ part, rotation, bounds, x, z }) => {
+      const centre = bounds.getCenter(new THREE.Vector3());
       return {
-        ...item.part,
+        ...part,
         parentId: undefined,
-        position: [
-          item.x - offsetX - centre.x,
-          item.heightY / 2 - centre.y,
-          item.z - offsetZ - centre.z,
-        ],
-        rotation: item.rotation,
+        position: [x - offsetX - centre.x, -bounds.min.y, z - offsetZ - centre.z],
+        rotation,
         motion: undefined,
       };
     });
@@ -1635,6 +1540,7 @@ function packPartsIntoPlates(
       label: buckets.length > 1 ? `${labelPrefix} ${idx + 1}` : labelPrefix,
       color,
       spec: { ...spec, parts: placedParts },
+      heightMm: maxH,
       fitsBed,
       partCount: placedParts.length,
     };

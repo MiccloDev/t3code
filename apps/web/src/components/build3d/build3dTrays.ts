@@ -1,7 +1,8 @@
 import { weldVertices } from "@t3tools/shared/build3dMesh";
 import { msg } from "gt-react";
 import * as THREE from "three";
-import { flatLayRotationForPart, type BuiltPartEntry } from "./build3dGeometry";
+import type { BuiltPartEntry } from "./build3dGeometry";
+import { layDown } from "./build3dPrintSide";
 import {
   inferPartFabrication,
   type Build3DPart,
@@ -232,7 +233,6 @@ export function trayNameOf(part: Build3DPart, spec: Build3DSpec): string {
 
 const UP = new THREE.Vector3(0, 1, 0);
 const QUARTER_TURN = Math.PI / 2;
-const TO_RADIANS = Math.PI / 180;
 
 /** The most identical pieces of one part that are laid out one by one. */
 const MAX_PIECES = 24;
@@ -310,33 +310,44 @@ function findPieces(entry: BuiltPartEntry): ReadonlyArray<TrayPiece> {
   return found;
 }
 
+/** The box around a piece once it is turned, which can be by any angle. */
+function turnedBox({ entry, vertices }: TrayPiece, turn: THREE.Quaternion): THREE.Box3 {
+  const positions = positionsOf(entry.mesh.geometry);
+  const box = new THREE.Box3();
+  const point = new THREE.Vector3();
+  const count = vertices?.mesh.length ?? positions.count;
+  for (let index = 0; index < count; index += 1) {
+    point.fromBufferAttribute(positions, vertices?.mesh[index] ?? index);
+    box.expandByPoint(point.applyQuaternion(turn));
+  }
+  return box;
+}
+
 /** Turns a part the way it is made: printed parts as they print, everything else lying flat. */
 function layPartFlat(
-  { entry, box }: TrayPiece,
+  piece: TrayPiece,
   spec: Build3DSpec,
   landscape: boolean,
-): THREE.Quaternion {
-  const { part, decal } = entry;
+): { readonly turn: THREE.Quaternion; readonly bounds: THREE.Box3 } {
+  const { entry, box } = piece;
+  const { part, decal, compiledMesh } = entry;
   const turn = new THREE.Quaternion();
   const { x, y, z } = box.getSize(new THREE.Vector3());
-  if (inferPartFabrication(part, spec.fabrication) === "3d-print" && entry.compiledMesh) {
-    const { rotation } = flatLayRotationForPart(part, entry.compiledMesh);
-    turn.setFromEuler(
-      new THREE.Euler(rotation[0] * TO_RADIANS, rotation[1] * TO_RADIANS, rotation[2] * TO_RADIANS),
-    );
+  if (inferPartFabrication(part, spec.fabrication) === "3d-print" && compiledMesh) {
+    turn.copy(layDown(part, compiledMesh));
   } else if (z <= y && z <= x) {
     turn.setFromEuler(new THREE.Euler(-QUARTER_TURN, 0, 0));
   } else if (x < y && x < z) {
     turn.setFromEuler(new THREE.Euler(0, 0, QUARTER_TURN));
   }
-  if (!decal) {
-    const size = new THREE.Vector3(x, y, z).applyQuaternion(turn);
-    const isLandscape = Math.abs(size.x) >= Math.abs(size.z);
-    if (isLandscape !== landscape) {
-      turn.premultiply(new THREE.Quaternion().setFromAxisAngle(UP, QUARTER_TURN));
-    }
+  const bounds = turnedBox(piece, turn);
+  const { x: width, z: depth } = bounds.getSize(new THREE.Vector3());
+  if (!decal && width >= depth !== landscape) {
+    const sideways = new THREE.Quaternion().setFromAxisAngle(UP, QUARTER_TURN);
+    turn.premultiply(sideways);
+    bounds.applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(sideways));
   }
-  return turn;
+  return { turn, bounds };
 }
 
 /** Puts a piece where its tray wants it. Pieces of one part move apart inside its geometry. */
@@ -444,10 +455,7 @@ export function createTrayStage(
       const laid = Array.from(trays, ([name, pieces]) => ({
         name,
         parts: pieces.map((piece) => {
-          const turn = layPartFlat(piece, spec, aspect >= 1);
-          const bounds = piece.box
-            .clone()
-            .applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(turn));
+          const { turn, bounds } = layPartFlat(piece, spec, aspect >= 1);
           const size = bounds.getSize(new THREE.Vector3());
           const behind = size.y * CLEAR_BEHIND;
           return { piece, turn, bounds, behind, width: size.x, depth: size.z + behind };

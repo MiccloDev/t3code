@@ -3,6 +3,7 @@ import type { CompiledManifoldMesh } from "@t3tools/shared/build3dManifold";
 import { useGT, useMessages } from "gt-react";
 import { XIcon } from "lucide-react";
 import { Button } from "~/components/ui/button";
+import type { ExportStatus } from "./Build3DExportStatus";
 import { downloadBlob, exportSinglePartToSTL } from "./build3dExporters";
 import type { SpecMetrics } from "./build3dMetrics";
 import type { Build3DSpec } from "./build3dSchema";
@@ -20,20 +21,21 @@ export function Build3DPartsList(props: {
   readonly onSelectPart: (partId: string | null) => void;
   readonly onPreviewStep: (index: number) => void;
   readonly onShowInEditor: (partIds: ReadonlyArray<string>) => void;
-  readonly onStatus: (status: string) => void;
+  readonly onStatus: (status: ExportStatus) => void;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { metrics, massProperties, spec } = props;
+  const { metrics, massProperties, spec, compiledMeshes } = props;
   const steps = spec.build?.steps ?? [];
   const hardware = spec.build?.hardware ?? [];
 
-  const savePart = (partId: string) => {
-    const file = exportSinglePartToSTL(spec, partId, props.compiledMeshes);
-    if (!file) return;
-    downloadBlob(file.blob, file.filename);
-    props.onStatus(gt`Saved ${{ filename: file.filename }}`);
+  const savePart = (partId: string, meshes: ReadonlyMap<string, CompiledManifoldMesh>) => {
+    const part = spec.parts.find(({ id }) => id === partId);
+    if (!part) return;
+    const { blob, filename } = exportSinglePartToSTL(spec, part, meshes);
+    downloadBlob(blob, filename);
+    props.onStatus({ tone: "done", text: gt`Saved ${{ filename }}` });
   };
 
   return (
@@ -88,9 +90,11 @@ export function Build3DPartsList(props: {
                 {gt`${{ kind: m(FABRICATION_LABELS[item.fabrication]) }} · ${{ size: item.size.map(Math.round).join("×") }} mm · ${{ volume: item.volumeCm3.toFixed(1) }} cm³`}
               </span>
             </button>
-            <Button size="xs" variant="ghost" onClick={() => savePart(item.id)}>
-              {gt`STL`}
-            </Button>
+            {compiledMeshes?.has(item.id) ? (
+              <Button size="xs" variant="ghost" onClick={() => savePart(item.id, compiledMeshes)}>
+                {gt`STL`}
+              </Button>
+            ) : null}
           </li>
         ))}
       </ul>

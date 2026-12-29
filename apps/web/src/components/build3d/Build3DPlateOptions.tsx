@@ -1,3 +1,4 @@
+import type { CompiledManifoldMesh } from "@t3tools/shared/build3dManifold";
 import { part, plural, useGT } from "gt-react";
 import {
   AlertTriangleIcon,
@@ -19,8 +20,10 @@ import { Toggle } from "~/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "~/components/ui/toggle-group";
 import type { Build3DBuildOptions } from "./Build3DBuildTab";
 import { Build3DControlRow } from "./Build3DControlBar";
+import type { ExportStatus } from "./Build3DExportStatus";
 import type { OverhangSummary } from "./build3dGeometry";
 import { PRINTER_PROFILES, printerOf, type PlateLayout } from "./build3dPrinters";
+import { Build3DSlicerButton } from "./Build3DSlicerButton";
 
 export const LAYER_MM = 0.2;
 
@@ -28,6 +31,7 @@ export const LAYER_MM = 0.2;
 export function Build3DPlateOptions(props: {
   readonly plates: PlateLayout;
   readonly plateIndex: number;
+  readonly compiledMeshes: ReadonlyMap<string, CompiledManifoldMesh> | null;
   /** Height of the tallest part on the plate. */
   readonly plateTopMm: number;
   readonly layerHeightMm: number;
@@ -36,11 +40,13 @@ export function Build3DPlateOptions(props: {
   readonly onPrintingChange: (printing: boolean) => void;
   readonly options: Build3DBuildOptions;
   readonly onOptionsChange: (change: Partial<Build3DBuildOptions>) => void;
+  readonly onStatus: (status: ExportStatus) => void;
 }) {
   const gt = useGT();
   const { plates, options, onOptionsChange, overhangs, printing, plateTopMm, layerHeightMm } =
     props;
   const printer = printerOf(options.printerId);
+  const plate = plates.plates[props.plateIndex];
 
   return (
     <>
@@ -100,6 +106,14 @@ export function Build3DPlateOptions(props: {
             </SelectPopup>
           </Select>
         </div>
+        {plate && props.compiledMeshes ? (
+          <Build3DSlicerButton
+            plate={plate}
+            compiledMeshes={props.compiledMeshes}
+            bedMm={printer.bedMm}
+            onStatus={props.onStatus}
+          />
+        ) : null}
       </Build3DControlRow>
 
       {plates.plates.length > 1 ? (

@@ -469,7 +469,7 @@ export function Build3DCodeBlock(props: Build3DCodeBlockProps) {
                     { color: secondaryColor, fontSize: textStyle.fontSize * 0.8 },
                   ]}
                 >
-                  {gt`Parametric Manifold/OpenCASCADE CAD script. Open this thread on T3 Code web or desktop for full 3D path-traced studio, STEP, and G-Code export.`}
+                  {gt`This model is a CAD script. Open this thread in T3 Code on the web or desktop to see it in 3D and export it.`}
                 </Text>
               </>
             ) : null}

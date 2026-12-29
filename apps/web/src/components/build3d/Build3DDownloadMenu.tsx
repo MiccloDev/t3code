@@ -13,104 +13,71 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "~/components/ui/menu";
+import type { ExportStatus } from "./Build3DExportStatus";
 import {
   downloadBlob,
   exportBuild3DBlueprintSVG,
   exportBuild3DTo3MF,
-  exportBuild3DToAnalyticSTEPAsync,
   exportBuild3DToBuild123dPython,
-  exportBuild3DToDXF,
-  exportBuild3DToGcodeAsync,
   exportBuild3DToGLB,
   exportBuild3DToSTL,
+  exportExactBuild3D,
+  exportPlateTo3MF,
   exportPrintablePartsZip,
+  type ExportedFile,
 } from "./build3dExporters";
 import { layoutPlates, printerOf, type PrintOptions } from "./build3dPrinters";
-import type { Build3DSpec } from "./build3dSchema";
+import { inferPartFabrication, type Build3DSpec } from "./build3dSchema";
 
-type ExportFormat =
-  | "plate-3mf"
-  | "plate-stl"
-  | "stl-zip"
-  | "gcode"
-  | "step"
-  | "py"
-  | "dxf"
-  | "blueprint"
-  | "3mf"
-  | "stl"
-  | "glb";
+type WriteFile = () => ExportedFile | Promise<ExportedFile>;
 
 export function Build3DDownloadMenu(props: {
   readonly spec: Build3DSpec;
   readonly compiledMeshes: ReadonlyMap<string, CompiledManifoldMesh> | null;
   readonly massProperties: AssemblyMassProperties | null;
-  /** What the shown build was compiled from, which STEP files are made from again. */
+  /** What the shown build was compiled from, which CAD files are made from again. */
   readonly source: Build3DSource | null;
   readonly printOptions: PrintOptions;
   readonly plateIndex: number;
-  /** Tells how a download is coming along. */
-  readonly onStatus: (status: string) => void;
+  readonly onStatus: (status: ExportStatus) => void;
 }) {
   const gt = useGT();
-  const { spec, compiledMeshes, massProperties, onStatus } = props;
-
-  const runExport = async (format: ExportFormat) => {
-    const { plates } = layoutPlates(spec, compiledMeshes, props.printOptions);
-    const plate = plates[Math.min(props.plateIndex, plates.length - 1)];
-    const { bedMm } = printerOf(props.printOptions.printerId);
-    const save = (result: { readonly blob: Blob; readonly filename: string }) => {
-      downloadBlob(result.blob, result.filename);
-      onStatus(gt`Saved ${{ filename: result.filename }}`);
-    };
-
-    onStatus(gt`Exporting ${{ format: format.toUpperCase() }}...`);
-    if (format === "step") {
-      onStatus(gt`Building Analytic NURBS STEP (OpenCASCADE)...`);
-      const script = props.source?.kind === "cad" ? props.source : null;
-      const result = await exportBuild3DToAnalyticSTEPAsync(spec, {
-        cadScript: script?.cadScript,
-        paramOverrides: script?.paramOverrides,
-        compiledMeshes,
-      });
-      save(result);
-      if (result.analytic) {
-        onStatus(gt`Saved ${{ filename: result.filename }} (Analytic NURBS B-Rep)`);
-      }
-    } else if (format === "gcode") {
-      if (!plate || !compiledMeshes) return;
-      onStatus(gt`Slicing Manifold toolpaths to G-Code...`);
-      const result = await exportBuild3DToGcodeAsync(plate.spec, compiledMeshes, bedMm);
-      save(result);
-      onStatus(
-        gt`Saved ${{ filename: result.filename }} (${{ layers: result.meta.layerCount }} layers · ${{ meters: result.meta.filamentMeters }}m · ~${{ mins: result.meta.estimatedMinutes }}m)`,
-      );
-    } else if (format === "blueprint") {
-      if (compiledMeshes) save(exportBuild3DBlueprintSVG(spec, compiledMeshes, massProperties));
-    } else if (format === "plate-stl" || format === "plate-3mf") {
-      if (!plate) return;
-      const target = { filenameSuffix: `plate-${plate.index + 1}`, compiledMeshes };
-      save(
-        format === "plate-stl"
-          ? exportBuild3DToSTL(plate.spec, target)
-          : await exportBuild3DTo3MF(plate.spec, target),
-      );
-    } else if (format === "stl-zip") {
-      save(await exportPrintablePartsZip(spec, bedMm, compiledMeshes));
-    } else if (format === "stl") {
-      save(exportBuild3DToSTL(spec, { compiledMeshes }));
-    } else if (format === "dxf") {
-      save(exportBuild3DToDXF(spec));
-    } else if (format === "py") {
-      save(exportBuild3DToBuild123dPython(spec));
-    } else if (format === "3mf") {
-      save(await exportBuild3DTo3MF(spec, { compiledMeshes }));
-    } else {
-      save(await exportBuild3DToGLB(spec, compiledMeshes));
-    }
+  const { spec, compiledMeshes: meshes, massProperties, source, printOptions, onStatus } = props;
+  const isLaserCut = spec.parts.some(
+    (part) => inferPartFabrication(part, spec.fabrication) === "laser-cut",
+  );
+  const shownPlate = () => {
+    const { plates } = layoutPlates(spec, meshes, printOptions);
+    return plates[Math.min(props.plateIndex, plates.length - 1)]!;
   };
-  const item = (format: ExportFormat, label: string) => (
-    <MenuItem onClick={() => void runExport(format)}>{label}</MenuItem>
+
+  const save = async (format: string, write: WriteFile) => {
+    onStatus({ tone: "busy", text: gt`Exporting ${{ format }}...` });
+    const { filename, blob, leftOut = [] } = await write();
+    downloadBlob(blob, filename);
+    onStatus(
+      leftOut.length === 0
+        ? { tone: "done", text: gt`Saved ${{ filename }}` }
+        : {
+            tone: "problem",
+            text: gt`Saved ${{ filename }} without ${{ parts: leftOut.join(", ") }}, which could not be converted.`,
+          },
+    );
+  };
+  const item = (format: string, write: WriteFile) => (
+    <MenuItem
+      onClick={() => {
+        save(format, write).catch((error: unknown) => {
+          const reason = error instanceof Error ? error.message : String(error);
+          onStatus({
+            tone: "problem",
+            text: gt`${{ format }} could not be exported: ${{ reason }}`,
+          });
+        });
+      }}
+    >
+      {format}
+    </MenuItem>
   );
 
   return (
@@ -120,27 +87,45 @@ export function Build3DDownloadMenu(props: {
         {gt`Download`}
       </MenuTrigger>
       <MenuPopup side="top">
-        <MenuGroup>
-          <MenuGroupLabel>{gt`For 3D printing`}</MenuGroupLabel>
-          {item("plate-3mf", gt`3MF (Print Plate)`)}
-          {item("plate-stl", gt`STL (Print Plate)`)}
-          {item("stl-zip", gt`All Printed STLs (.zip)`)}
-          {compiledMeshes ? item("gcode", gt`G-Code (.gcode)`) : null}
-        </MenuGroup>
-        <MenuSeparator />
-        <MenuGroup>
-          <MenuGroupLabel>{gt`For CAD and cutting`}</MenuGroupLabel>
-          {item("step", gt`STEP (Analytic B-Rep)`)}
-          {item("py", gt`build123d .py (STEP)`)}
-          {item("dxf", gt`DXF (2D Cut)`)}
-          {compiledMeshes ? item("blueprint", gt`Blueprint (SVG)`) : null}
-        </MenuGroup>
-        <MenuSeparator />
+        {meshes ? (
+          <>
+            <MenuGroup>
+              <MenuGroupLabel>{gt`For 3D printing`}</MenuGroupLabel>
+              {item(gt`3MF (Print Plate)`, () =>
+                exportPlateTo3MF(shownPlate(), meshes, printerOf(printOptions.printerId).bedMm),
+              )}
+              {item(gt`STL (Print Plate)`, () => {
+                const plate = shownPlate();
+                return exportBuild3DToSTL(plate.spec, meshes, `-plate-${plate.index + 1}`);
+              })}
+              {item(gt`All Printed STLs (.zip)`, () =>
+                exportPrintablePartsZip(spec, meshes, printOptions.autoOrient),
+              )}
+            </MenuGroup>
+            <MenuSeparator />
+            <MenuGroup>
+              <MenuGroupLabel>{gt`For CAD and cutting`}</MenuGroupLabel>
+              {source
+                ? item(gt`STEP (.step)`, () => exportExactBuild3D("step", spec, source))
+                : null}
+              {source?.kind === "json"
+                ? item(gt`build123d .py (STEP)`, () => exportBuild3DToBuild123dPython(spec))
+                : null}
+              {source && isLaserCut
+                ? item(gt`DXF (2D Cut)`, () => exportExactBuild3D("dxf", spec, source))
+                : null}
+              {item(gt`Blueprint (SVG)`, () =>
+                exportBuild3DBlueprintSVG(spec, meshes, massProperties),
+              )}
+            </MenuGroup>
+            <MenuSeparator />
+          </>
+        ) : null}
         <MenuGroup>
           <MenuGroupLabel>{gt`The whole model`}</MenuGroupLabel>
-          {item("3mf", gt`3MF (Assembled)`)}
-          {item("stl", gt`STL (Assembled)`)}
-          {item("glb", gt`GLB (3D Scene)`)}
+          {meshes ? item(gt`3MF (Assembled)`, () => exportBuild3DTo3MF(spec, meshes)) : null}
+          {meshes ? item(gt`STL (Assembled)`, () => exportBuild3DToSTL(spec, meshes)) : null}
+          {item(gt`GLB (3D Scene)`, () => exportBuild3DToGLB(spec, meshes))}
         </MenuGroup>
       </MenuPopup>
     </Menu>

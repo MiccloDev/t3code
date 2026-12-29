@@ -13,6 +13,7 @@ import { Toggle } from "~/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "~/components/ui/toggle-group";
 import { Build3DControlBar, Build3DControlRow } from "./Build3DControlBar";
 import { Build3DDownloadMenu } from "./Build3DDownloadMenu";
+import { Build3DExportStatus, type ExportStatus } from "./Build3DExportStatus";
 import { drawnPartVolumeMm3, type OverhangSummary } from "./build3dGeometry";
 import { computeSpecMetrics } from "./build3dMetrics";
 import { UNTOUCHED } from "./build3dMotion";
@@ -72,7 +73,7 @@ export function Build3DBuildTab(props: Build3DBuildTabProps) {
   const controlsRef = useRef<HTMLDivElement>(null);
   const [printing, setPrinting] = useState(false);
   const [plateOverhangs, setPlateOverhangs] = useState<OverhangSummary | null>(null);
-  const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null);
   const { spec, compiledMeshes, massProperties, options, onOptionsChange } = props;
   const { printerId, autoOrient, groupByColor } = options;
 
@@ -90,17 +91,7 @@ export function Build3DBuildTab(props: Build3DBuildTabProps) {
       : null;
   const plateIndex = Math.min(options.plateIndex, Math.max(0, (plates?.plates.length ?? 0) - 1));
   const plate = plates?.plates[plateIndex] ?? null;
-  const plateTopMm = plate
-    ? Math.max(
-        4,
-        ...plate.spec.parts.map((item) => {
-          const [turnX, , turnZ] = item.rotation ?? [0, 0, 0];
-          const [w, h, d] = item.size;
-          const height = Math.abs(turnX) === 90 ? d : Math.abs(turnZ) === 90 ? w : h;
-          return item.position[1] + height / 2;
-        }),
-      )
-    : 30;
+  const plateTopMm = plate ? Math.max(4, plate.heightMm) : 30;
   const layerHeightMm = Math.min(plateTopMm, Math.max(LAYER_MM, options.layerHeightMm));
 
   const blueprintUrl =
@@ -182,9 +173,7 @@ export function Build3DBuildTab(props: Build3DBuildTabProps) {
         <Build3DControlBar ref={controlsRef}>
           {exportStatus ? (
             <Build3DControlRow>
-              <span role="status" className="text-success">
-                {exportStatus}
-              </span>
+              <Build3DExportStatus {...exportStatus} />
             </Build3DControlRow>
           ) : null}
 
@@ -192,6 +181,7 @@ export function Build3DBuildTab(props: Build3DBuildTabProps) {
             <Build3DPlateOptions
               plates={plates}
               plateIndex={plateIndex}
+              compiledMeshes={compiledMeshes}
               plateTopMm={plateTopMm}
               layerHeightMm={layerHeightMm}
               overhangs={plateOverhangs}
@@ -199,6 +189,7 @@ export function Build3DBuildTab(props: Build3DBuildTabProps) {
               onPrintingChange={setPrinting}
               options={options}
               onOptionsChange={onOptionsChange}
+              onStatus={setExportStatus}
             />
           ) : null}
 

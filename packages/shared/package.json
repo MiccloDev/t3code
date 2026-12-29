@@ -727,9 +727,9 @@
       "types": "./src/build3dDrawing.ts",
       "import": "./src/build3dDrawing.ts"
     },
-    "./build3dGcode": {
-      "types": "./src/build3dGcode.ts",
-      "import": "./src/build3dGcode.ts"
+    "./build3dDxf": {
+      "types": "./src/build3dDxf.ts",
+      "import": "./src/build3dDxf.ts"
     },
     "./build3dMesh": {
       "types": "./src/build3dMesh.ts",
@@ -742,6 +742,14 @@
     "./build3dPicture": {
       "types": "./src/build3dPicture.ts",
       "import": "./src/build3dPicture.ts"
+    },
+    "./build3dPrint": {
+      "types": "./src/build3dPrint.ts",
+      "import": "./src/build3dPrint.ts"
+    },
+    "./build3dStep": {
+      "types": "./src/build3dStep.ts",
+      "import": "./src/build3dStep.ts"
     },
     "./build3dAssembly": {
       "types": "./src/build3dAssembly.ts",

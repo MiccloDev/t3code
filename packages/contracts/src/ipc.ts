@@ -1121,6 +1121,24 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
   pcm: Schema.Uint8Array,
 });
 
+/** Programs that prepare a model for a 3D printer. */
+export const SLICERS = [
+  { id: "bambu-studio", name: "Bambu Studio" },
+  { id: "orca-slicer", name: "OrcaSlicer" },
+  { id: "prusa-slicer", name: "PrusaSlicer" },
+] as const;
+export const SlicerId = Schema.Literals(SLICERS.map(({ id }) => id));
+export type SlicerId = typeof SlicerId.Type;
+
+export const DesktopOpenInSlicerInputSchema = Schema.Struct({
+  slicer: SlicerId,
+  /** What the slicer calls the model, without an extension. */
+  name: Schema.String.check(Schema.isMaxLength(200)),
+  /** A 3MF file. */
+  model: Schema.Uint8Array,
+});
+export type DesktopOpenInSlicerInput = typeof DesktopOpenInSlicerInputSchema.Type;
+
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
@@ -1270,6 +1288,11 @@ export interface DesktopBridge {
     supportedLocales: () => Promise<readonly string[]>;
     prepare: (locale: string) => Promise<DesktopAppleSpeechResult>;
     transcribe: (input: { locale: string; pcm: Uint8Array }) => Promise<DesktopAppleSpeechResult>;
+  };
+  /** Slicers installed on this computer; absent in older desktop builds. */
+  slicers?: {
+    find: () => Promise<readonly SlicerId[]>;
+    open: (input: DesktopOpenInSlicerInput) => Promise<boolean>;
   };
 }
 

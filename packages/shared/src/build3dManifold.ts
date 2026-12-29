@@ -31,6 +31,7 @@ import {
   type Build3DSpec,
   type Build3DValidationReport,
 } from "./build3d.ts";
+import { arcsInOutline } from "./build3dBrep.ts";
 import { runCadScript, type CadHandleClass } from "./build3dSandbox.ts";
 
 export interface CompiledManifoldMesh {
@@ -186,6 +187,77 @@ function extractManifoldMesh(solid: Manifold): CompiledManifoldMesh {
       max: [box.max[0], box.max[1], box.max[2]],
     },
   };
+}
+
+/** A part's solid as exactly as its engine knows it, for files that other programs measure. */
+export type ExactSolid =
+  | {
+      readonly kind: "mesh";
+      readonly positions: Float64Array;
+      readonly indices: Uint32Array;
+    }
+  /** Belongs to the engine behind `cad.brep`. */
+  | { readonly kind: "brep"; readonly solid: unknown };
+
+/** Called for every part, also when its mesh is reused. The part's own origin is at `origin`. */
+export type OnExactPart = (partId: string, solid: ExactSolid, origin: Vec3) => void;
+
+function readExactMesh(solid: Manifold): ExactSolid {
+  const { vertProperties, numProp, numVert, triVerts } = solid.getMesh64();
+  const positions = new Float64Array(numVert * 3);
+  for (let vertex = 0; vertex < numVert; vertex += 1) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      positions[vertex * 3 + axis] = vertProperties[vertex * numProp + axis]!;
+    }
+  }
+  return { kind: "mesh", positions, indices: new Uint32Array(triVerts) };
+}
+
+/** A mesh around its own middle, where single precision keeps the most detail, and that middle. */
+interface CentredMesh {
+  readonly mesh: CompiledManifoldMesh;
+  readonly middle: Vec3;
+}
+
+function moveMesh(mesh: CompiledManifoldMesh, [x, y, z]: Vec3): CompiledManifoldMesh {
+  if (x === 0 && y === 0 && z === 0) return mesh;
+  const positions = new Float32Array(mesh.positions.length);
+  for (let at = 0; at < positions.length; at += 3) {
+    positions[at] = mesh.positions[at]! + x;
+    positions[at + 1] = mesh.positions[at + 1]! + y;
+    positions[at + 2] = mesh.positions[at + 2]! + z;
+  }
+  const { min, max } = mesh.localBounds;
+  return {
+    ...mesh,
+    positions,
+    localBounds: {
+      min: [min[0] + x, min[1] + y, min[2] + z],
+      max: [max[0] + x, max[1] + y, max[2] + z],
+    },
+  };
+}
+
+const middleOfBounds = ({ min, max }: Aabb3): Vec3 => [
+  (min[0] + max[0]) / 2,
+  (min[1] + max[1]) / 2,
+  (min[2] + max[2]) / 2,
+];
+
+function extractCentredMesh(solid: Manifold): CentredMesh {
+  const box = solid.boundingBox();
+  const middle = middleOfBounds({
+    min: [box.min[0], box.min[1], box.min[2]],
+    max: [box.max[0], box.max[1], box.max[2]],
+  });
+  if (!middle.every(Number.isFinite))
+    return { mesh: extractManifoldMesh(solid), middle: [0, 0, 0] };
+  const centred = solid.translate([-middle[0], -middle[1], -middle[2]]);
+  try {
+    return { mesh: extractManifoldMesh(centred), middle };
+  } finally {
+    centred.delete();
+  }
 }
 
 export interface LayerContourLoop {
@@ -417,14 +489,22 @@ function makeRoundedRectCS(
   segments = 36,
 ): CrossSection {
   const { CrossSection: CS } = scope.wasm;
-  const r = Math.min(Math.max(0, cornerRadius), w * 0.48, h * 0.48);
+  const r = Math.min(Math.max(0, cornerRadius), w / 2, h / 2);
   if (r <= 0.05) {
     return scope.trackCS(CS.square([w, h], true));
   }
-  const inner = scope.trackCS(
-    CS.square([Math.max(0.1, w - r * 2), Math.max(0.1, h - r * 2)], true),
+  const corner = scope.trackCS(CS.circle(r, segments));
+  const [x, y] = [w / 2 - r, h / 2 - r];
+  return scope.trackCS(
+    CS.hull(
+      [
+        [x, y],
+        [-x, y],
+        [-x, -y],
+        [x, -y],
+      ].map(([cx, cy]) => scope.trackCS(corner.translate([cx!, cy!]))),
+    ),
   );
-  return scope.trackCS(inner.offset(r, "Round", 2, segments));
 }
 
 function makeRoundedBoxManifold(
@@ -473,21 +553,24 @@ function makeRoundedPlateManifold(
   } else {
     // True watertight smooth 3-step beveled perimeter via convex hull of inset caps + mid band.
     const midDepth = Math.max(0.1, d - safeBevel * 2);
-    const outerCS = makeRoundedRectCS(scope, w, h, cornerRadius, 40);
+    // A rounded corner tighter than the bevel would leave a crease where the two meet.
+    const roundest = Math.min(cornerRadius, w / 2, h / 2);
+    const corner = roundest <= 0.05 ? 0 : roundest < safeBevel + 0.06 ? safeBevel : roundest;
+    const outerCS = makeRoundedRectCS(scope, w, h, corner, 40);
     const mid = scope.trackM(outerCS.extrude(midDepth, 0, 0, 1, true));
     const capW = Math.max(0.4, w - safeBevel * 2);
     const capH = Math.max(0.4, h - safeBevel * 2);
-    const capR = Math.max(0, cornerRadius - safeBevel);
+    const capR = Math.max(0, corner - safeBevel);
     const capCS = makeRoundedRectCS(scope, capW, capH, capR, 40);
     const capThin = scope.trackM(capCS.extrude(d, 0, 0, 1, true));
-    // Intermediate 45-deg smooth shoulder ring makes the bevel genuinely rounded, not just chamfered.
-    const shOffset = safeBevel * 0.29;
-    const shDepth = Math.max(0.1, d - safeBevel * 0.58);
+    // A shoulder ring halfway around the quarter circle makes the bevel rounded, not chamfered.
+    const shOffset = safeBevel * (1 - Math.SQRT1_2);
+    const shDepth = Math.max(0.1, d - shOffset * 2);
     const shCS = makeRoundedRectCS(
       scope,
       Math.max(0.4, w - shOffset * 2),
       Math.max(0.4, h - shOffset * 2),
-      Math.max(0, cornerRadius - shOffset),
+      Math.max(0, corner - shOffset),
       40,
     );
     const shoulder = scope.trackM(shCS.extrude(shDepth, 0, 0, 1, true));
@@ -703,6 +786,37 @@ function makeExtrudePolygonManifold(
 
 const EDGE_STEPS = 3;
 
+/** Takes back the rounding of corners so slight that it only adds one narrow side to each. */
+function restoreSlightCorners(contour: SimplePolygon, cornerRadius: number): SimplePolygon {
+  const at = (index: number) => contour[(index + contour.length) % contour.length]!;
+  const isRounding = (index: number) => {
+    const [a, b, c, d] = [at(index - 1), at(index), at(index + 1), at(index + 2)];
+    const [arriving, along, leaving] = [
+      [a, b],
+      [b, c],
+      [c, d],
+    ].map(([from, to]) => Math.atan2(to![1] - from![1], to![0] - from![0]));
+    const width = Math.hypot(c[0] - b[0], c[1] - b[1]);
+    const turn = Math.asin(Math.min(1, width / cornerRadius / 2));
+    return [along! - arriving!, leaving! - along!].every(
+      (each) => Math.abs(Math.atan2(Math.sin(each - turn), Math.cos(each - turn))) < 1e-4,
+    );
+  };
+  const restored: SimplePolygon = [];
+  for (let index = 0; index < contour.length; index += 1) {
+    const [[x, y], [nextX, nextY]] = [at(index), at(index + 1)];
+    if (isRounding(index)) {
+      const [dx, dy] = [nextX - x, nextY - y];
+      const width = Math.hypot(dx, dy);
+      const out = Math.tan(Math.asin(Math.min(1, width / cornerRadius / 2))) / 2;
+      restored.push([(x + nextX) / 2 + dy * out, (y + nextY) / 2 - dx * out]);
+    } else if (!isRounding(index - 1)) {
+      restored.push([x, y]);
+    }
+  }
+  return restored;
+}
+
 /**
  * Extrudes an outline around z = 0 with rounded front and back edges. Every layer is the outline
  * moved inwards, so notches and holes keep their shape, which a hull of the layers would fill.
@@ -721,9 +835,12 @@ function makeSoftExtrusion(
     // A bar too thin for this edge would vanish with its corners.
     if (outline.area() < area * 0.97 || outline.numContour() !== section.numContour()) continue;
 
+    const contours = outline
+      .toPolygons()
+      .map((contour) => restoreSlightCorners(contour, radius * 1.1));
     const inwards = new Map<string, readonly [number, number]>();
     const keyOf = (x: number, y: number) => `${x.toFixed(4)} ${y.toFixed(4)}`;
-    for (const contour of outline.toPolygons()) {
+    for (const contour of contours) {
       for (const [index, [x, y]] of contour.entries()) {
         const [beforeX, beforeY] = contour.at(index - 1)!;
         const [afterX, afterY] = contour[(index + 1) % contour.length]!;
@@ -735,9 +852,22 @@ function makeSoftExtrusion(
         const spread = Math.max(0.35, 1 + n0[0] * n1[0] + n0[1] * n1[1]);
         inwards.set(keyOf(x, y), [(n0[0] + n1[0]) / spread, (n0[1] + n1[1]) / spread]);
       }
+      // Moved straight towards or away from its middle, an arc stays part of a circle.
+      for (const { center, radius: arcRadius, bulge, sides } of arcsInOutline(contour)) {
+        for (const side of sides) {
+          for (const [x, y] of [contour[side]!, contour[(side + 1) % contour.length]!]) {
+            const away = [x - center[0], y - center[1]] as const;
+            inwards.set(keyOf(x, y), [
+              (-bulge * away[0]) / arcRadius,
+              (-bulge * away[1]) / arcRadius,
+            ]);
+          }
+        }
+      }
     }
+    const softened = scope.trackCS(new scope.wasm.CrossSection(contours));
     const lastLayer = EDGE_STEPS * 2 + 1;
-    const layers = scope.trackM(outline.extrude(lastLayer, lastLayer - 1));
+    const layers = scope.trackM(softened.extrude(lastLayer, lastLayer - 1));
     return scope.trackM(
       layers.warp((vertex) => {
         const layer = Math.round(vertex[2]);
@@ -998,7 +1128,10 @@ function buildDeclarativePartManifold(scope: ManifoldScope, part: Build3DPart): 
 
 export async function compileDeclarativeSpecWithManifold(
   spec: Build3DSpec,
-  options?: { readonly wasmUrl?: string | undefined },
+  options?: {
+    readonly wasmUrl?: string | undefined;
+    readonly onPart?: OnExactPart | undefined;
+  },
 ): Promise<CompiledBuild3DResult> {
   let scope: ManifoldScope | undefined;
   try {
@@ -1007,6 +1140,7 @@ export async function compileDeclarativeSpecWithManifold(
     for (const part of spec.parts) {
       const solid = buildDeclarativePartManifold(scope, part);
       const mesh = extractManifoldMesh(solid);
+      options?.onPart?.(part.id, readExactMesh(solid), [0, 0, 0]);
       parts.push({ part, mesh });
     }
     return { ok: true, error: null, spec, parts };
@@ -3274,7 +3408,7 @@ function moveMotionOrigin(
 }
 
 /** The meshes of the last script that ran, by shape: a slider or an edit changes only a few. */
-let meshesOfLastRun: ReadonlyMap<number, CompiledManifoldMesh> = new Map();
+let meshesOfLastRun: ReadonlyMap<number, CentredMesh> = new Map();
 
 /**
  * Runs a `t3-cad` script in the CAD sandbox against the Manifold-3D WASM kernel, returning compiled
@@ -3292,17 +3426,10 @@ export async function executeCadScriptWithManifold(
           readonly api: Readonly<Record<string, unknown>>;
           readonly handleClasses: ReadonlyArray<CadHandleClass>;
           readonly toMesh: (solid: unknown) => CompiledManifoldMesh | null;
-          /** Called for every part made from one of these solids, also when its mesh is reused. */
-          readonly onPart?: (
-            solid: unknown,
-            placing: {
-              readonly name: string;
-              readonly pos?: readonly [number, number, number] | undefined;
-              readonly rot?: readonly [number, number, number] | undefined;
-            },
-          ) => void;
+          readonly ignored?: ReadonlySet<string>;
         }
       | undefined;
+    readonly onPart?: OnExactPart | undefined;
   },
 ): Promise<CompiledBuild3DResult> {
   const paramCollector = new Map<string, CadParamDefinition>();
@@ -3329,8 +3456,8 @@ export async function executeCadScriptWithManifold(
       };
     }
 
-    const meshes = new Map<number, CompiledManifoldMesh>();
-    const meshOf = (solid: object, build: () => CompiledManifoldMesh | null) => {
+    const meshes = new Map<number, CentredMesh>();
+    const meshOf = (solid: object, build: () => CentredMesh | null) => {
       const shapeId = shapeIdOf(solid);
       if (shapeId === undefined) return build();
       const mesh = meshes.get(shapeId) ?? meshesOfLastRun.get(shapeId) ?? build();
@@ -3348,13 +3475,17 @@ export async function executeCadScriptWithManifold(
         typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : `Part ${i + 1}`;
       const { solid } = raw;
       const isManifold = solid instanceof CadSolid;
-      let mesh =
+      const drawn =
         typeof solid === "object" && solid !== null
-          ? meshOf(solid, () =>
-              isManifold ? extractManifoldMesh(solid.raw) : (options?.brep?.toMesh(solid) ?? null),
-            )
+          ? meshOf(solid, () => {
+              if (isManifold) return extractCentredMesh(solid.raw);
+              const mesh = options?.brep?.toMesh(solid);
+              if (!mesh) return null;
+              const middle = middleOfBounds(mesh.localBounds);
+              return { mesh: moveMesh(mesh, [-middle[0], -middle[1], -middle[2]]), middle };
+            })
           : null;
-      if (!mesh) {
+      if (!drawn) {
         return {
           ok: false,
           error: `Part #${i + 1} ("${partName}") is missing a valid \`solid\` created via \`cad.*\` or \`cad.brep.*\`.`,
@@ -3363,55 +3494,33 @@ export async function executeCadScriptWithManifold(
         };
       }
       const rawPos = raw.pos ?? raw.position;
-      const rawRot = raw.rot ?? raw.rotation;
-      if (!isManifold) {
-        usedBrep = true;
-        options?.brep?.onPart?.(solid, {
-          name: partName,
-          pos: rawPos !== undefined ? toVec3(rawPos, [0, 0, 0]) : undefined,
-          rot: rawRot !== undefined ? toVec3(rawRot, [0, 0, 0]) : undefined,
-        });
-      }
-      const size: readonly [number, number, number] = [
-        Math.max(0.2, mesh.localBounds.max[0] - mesh.localBounds.min[0]),
-        Math.max(0.2, mesh.localBounds.max[1] - mesh.localBounds.min[1]),
-        Math.max(0.2, mesh.localBounds.max[2] - mesh.localBounds.min[2]),
+      if (!isManifold) usedBrep = true;
+      const { middle } = drawn;
+      const { min, max } = drawn.mesh.localBounds;
+      const size: Vec3 = [
+        Math.max(0.2, max[0] - min[0]),
+        Math.max(0.2, max[1] - min[1]),
+        Math.max(0.2, max[2] - min[2]),
       ];
       const hasExplicitPos = raw.pos !== undefined || raw.position !== undefined;
       const { motion: rawMotion, axle } = isPlaced
         ? readPlacedMotion(raw.motion)
         : { motion: raw.motion };
-      let pos: readonly [number, number, number];
-      if (hasExplicitPos) {
-        pos = toVec3(raw.pos ?? raw.position, [0, 0, 0]);
-      } else {
-        // Explode, Gizmo and Plate Packing need the mesh around its own centre, and a wheel turns
-        // about its origin.
-        const { min, max } = mesh.localBounds;
-        const [cx, cy, cz] = axle ?? [
-          (min[0] + max[0]) / 2,
-          (min[1] + max[1]) / 2,
-          (min[2] + max[2]) / 2,
-        ];
-        if (Math.abs(cx) > 1e-4 || Math.abs(cy) > 1e-4 || Math.abs(cz) > 1e-4) {
-          const shifted = new Float32Array(mesh.positions.length);
-          for (let k = 0; k < mesh.positions.length; k += 3) {
-            shifted[k] = mesh.positions[k]! - cx;
-            shifted[k + 1] = mesh.positions[k + 1]! - cy;
-            shifted[k + 2] = mesh.positions[k + 2]! - cz;
-          }
-          mesh = {
-            ...mesh,
-            positions: shifted,
-            localBounds: {
-              min: [min[0] - cx, min[1] - cy, min[2] - cz],
-              max: [max[0] - cx, max[1] - cy, max[2] - cz],
-            },
-          };
-        }
-        pos = [cx, cy, cz];
-        if (!drawnCentres.has(partId)) drawnCentres.set(partId, pos);
-      }
+      // Explode, Gizmo and Plate Packing need the mesh around its own centre, and a wheel turns
+      // about its origin.
+      const pivot = hasExplicitPos ? ([0, 0, 0] as const) : (axle ?? middle);
+      options?.onPart?.(
+        partId,
+        isManifold ? readExactMesh(solid.raw) : { kind: "brep", solid },
+        pivot,
+      );
+      const mesh = moveMesh(drawn.mesh, [
+        middle[0] - pivot[0],
+        middle[1] - pivot[1],
+        middle[2] - pivot[2],
+      ]);
+      const pos = hasExplicitPos ? toVec3(rawPos, [0, 0, 0]) : pivot;
+      if (!hasExplicitPos && !drawnCentres.has(partId)) drawnCentres.set(partId, pos);
       const rotRaw = raw.rot ?? raw.rotation;
       const rot = rotRaw !== undefined ? toVec3(rotRaw, [0, 0, 0]) : undefined;
       const parentId =
@@ -3510,7 +3619,11 @@ export async function executeCadScriptWithManifold(
       parts: placedParts,
       paramDefs: paramCollector.size > 0 ? Array.from(paramCollector.values()) : undefined,
       usedBrep: usedBrep || undefined,
-      ignored: [...scope.ignored, ...findIgnoredBuild3DFields(output)],
+      ignored: [
+        ...scope.ignored,
+        ...(options?.brep?.ignored ?? []),
+        ...findIgnoredBuild3DFields(output),
+      ],
     };
   } catch (error) {
     return {

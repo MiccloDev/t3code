@@ -1,17 +1,13 @@
+import { compileBuild3DModel } from "@t3tools/shared/build3dAssembly";
 import * as THREE from "three";
 import { describe, expect, it } from "vite-plus/test";
-import {
-  exportBuild3DTo3MF,
-  exportBuild3DToBuild123dPython,
-  exportBuild3DToDXF,
-  exportBuild3DToSTEP,
-  exportBuild3DToSTL,
-} from "./build3dExporters";
+import { exportBuild3DToBuild123dPython } from "./build3dExporters";
 import {
   buildAssemblyScene,
   computeMeshVolumeMm3,
   computePartStressScore,
   layoutPrintPlates,
+  resizeMeshes,
 } from "./build3dGeometry";
 import { computeSpecMetrics } from "./build3dMetrics";
 import {
@@ -151,7 +147,46 @@ describe("build3dSchema", () => {
     },
   );
 
-  it("computes bounding dimensions, hierarchical scene graph, multi-plate packing, and accurate exports", async () => {
+  it("lays parts on the bed the way they print with the least support, without balancing them", async () => {
+    const cadScript = `const print = { fabrication: "3d-print" };
+      return { parts: [
+        { ...print, id: "slanted", solid: cad.box([40, 3, 20]).rotate(0, 0, 25) },
+        { ...print, id: "hub", solid: cad.cylinder(11, 4).add(cad.cylinder(4, 8)).rotate(90, 0, 0) },
+        { ...print, id: "shell", solid: cad.box([94, 140, 36]).cut(cad.box([90, 136, 20]).move(0, 0, 10), cad.box([90, 136, 10]).move(0, 0, -14)) },
+      ] };`;
+    const { spec, meshesByPartId: compiledMeshes } = await compileBuild3DModel({
+      kind: "cad",
+      cadScript,
+    });
+    const { plates } = layoutPrintPlates(spec!, [256, 256, 256], { compiledMeshes });
+    const heights = plates
+      .flatMap((plate) => buildAssemblyScene(plate.spec, compiledMeshes).entries)
+      .map(({ part, mesh }) => {
+        const { min, max } = new THREE.Box3().setFromObject(mesh, true);
+        return [part.id, Math.round(max.y - min.y)];
+      });
+    expect(Object.fromEntries(heights)).toEqual({ slanted: 3, hub: 8, shell: 36 });
+  });
+
+  it("stretches only the parts that were resized since the build", async () => {
+    const cadScript = `return { parts: [
+      { id: "tray", solid: cad.box([40, 10, 20]).cut(cad.box([30, 10, 10]).move(0, 4, 0)) },
+      { id: "knob", solid: cad.cylinder(5, 10) },
+    ] };`;
+    const model = await compileBuild3DModel({ kind: "cad", cadScript });
+    const [tray, knob] = model.spec!.parts;
+    const spec = { ...model.spec!, parts: [{ ...tray!, size: [80, 10, 60] as const }, knob!] };
+    const resized = resizeMeshes(model, spec);
+    expect(resized.get("tray")).toMatchObject({
+      volumeMm3: expect.closeTo(model.meshesByPartId.get("tray")!.volumeMm3 * 6, 0),
+      localBounds: { min: [-40, -5, -30], max: [40, 5, 30] },
+    });
+    expect(resized.get("knob")).toBe(model.meshesByPartId.get("knob"));
+    // A mesh that is another object gets drawn anew.
+    expect(resizeMeshes(model, { ...spec }).get("tray")).toBe(resized.get("tray"));
+  });
+
+  it("computes bounding dimensions, hierarchical scene graph, multi-plate packing, and build123d code", async () => {
     const parsed = parseBuild3DSpec(JSON.stringify(SAMPLE_CASSETTE_PLAYER_SPEC))!;
     const metrics = computeSpecMetrics(parsed);
     expect(metrics.widthMm).toBeGreaterThan(80);
@@ -172,25 +207,6 @@ describe("build3dSchema", () => {
 
     const door = parsed.parts.find((p) => p.id === "cassette-door")!;
     expect(computePartStressScore(door, 100)).toBeGreaterThan(computePartStressScore(door, 10));
-
-    // Export STL (Z-up binary), 3MF (valid right-handed Z-up), DXF, and build123d with cutouts/rounded-rect
-    const stl = exportBuild3DToSTL(parsed);
-    expect(stl.blob.size).toBeGreaterThan(1000);
-
-    const mf = await exportBuild3DTo3MF(parsed);
-    expect(mf.filename).toBe("mixtape-c60.3mf");
-    expect(mf.blob.size).toBeGreaterThan(1000);
-
-    const dxf = exportBuild3DToDXF(parsed);
-    expect(dxf.filename).toBe("mixtape-c60.dxf");
-    expect(await dxf.blob.text()).toContain("ENTITIES");
-
-    const step = exportBuild3DToSTEP(parsed);
-    const stepText = await step.blob.text();
-    expect(step.filename).toBe("mixtape-c60.step");
-    expect(stepText).toContain("ISO-10303-21;");
-    expect(stepText).toContain("FACETED_BREP");
-    expect(stepText).toContain("END-ISO-10303-21;");
 
     const py = exportBuild3DToBuild123dPython(parsed);
     const pyText = await py.blob.text();

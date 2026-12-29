@@ -1,30 +1,44 @@
-import {
-  resolveSpecWorldTransforms,
-  type Aabb3,
-  type Build3DCutout,
-  type Build3DPart,
-  type Build3DSpec,
-} from "./build3d.ts";
+import type { Aabb3 } from "./build3d.ts";
 import {
   executeCadScriptWithManifold,
   type CompiledBuild3DResult,
   type CompiledManifoldMesh,
+  type OnExactPart,
 } from "./build3dManifold.ts";
+import { measureMesh } from "./build3dMesh.ts";
 
 // Minimal structural interfaces keep OpenCASCADE/replicad out of Node-only TS lib graphs (avoiding ambient DOM lib leakage into apps/server).
 interface OcctBoundingBox {
   readonly bounds: readonly [readonly [number, number, number], readonly [number, number, number]];
 }
 
+interface OcctPoint {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+interface OcctEdge {
+  /** The same for every copy of a shape. */
+  readonly hashCode: number;
+  readonly startPoint: OcctPoint;
+  readonly endPoint: OcctPoint;
+}
+
 interface OcctEdgeFinder {
   inDirection(axis: "X" | "Y" | "Z"): OcctEdgeFinder;
+  find(shape: OcctShape3D): ReadonlyArray<OcctEdge>;
 }
 
 interface OcctFaceFinder {
   inPlane(plane: "XY" | "XZ" | "YZ", offset: number): OcctFaceFinder;
 }
 
+type OcctEdgeSizes = (edge: OcctEdge) => number | null;
+
 interface OcctShape3D {
+  readonly wrapped: unknown;
+  readonly edges: ReadonlyArray<OcctEdge>;
   readonly boundingBox: OcctBoundingBox;
   clone(): OcctShape3D;
   translate(x: number, y: number, z: number): OcctShape3D;
@@ -37,8 +51,8 @@ interface OcctShape3D {
   fuse(other: OcctShape3D): OcctShape3D;
   cut(other: OcctShape3D): OcctShape3D;
   intersect(other: OcctShape3D): OcctShape3D;
-  fillet(radius: number, filter?: (e: OcctEdgeFinder) => OcctEdgeFinder): OcctShape3D;
-  chamfer(size: number, filter?: (e: OcctEdgeFinder) => OcctEdgeFinder): OcctShape3D;
+  fillet(sizeOf: OcctEdgeSizes): OcctShape3D;
+  chamfer(sizeOf: OcctEdgeSizes): OcctShape3D;
   shell(thickness: number, filter?: (f: OcctFaceFinder) => OcctFaceFinder): OcctShape3D;
   mesh(opts: { readonly tolerance: number; readonly angularTolerance: number }): {
     readonly vertices: ReadonlyArray<number> | Float32Array;
@@ -72,8 +86,25 @@ interface OcctDrawingPen {
   close(): OcctDrawing;
 }
 
+interface OcctChecks {
+  readonly BRepCheck_Analyzer: new (
+    shape: unknown,
+    checkGeometry: boolean,
+    inParallel: boolean,
+  ) => { IsValid(): boolean; delete(): void };
+  readonly TopExp_Explorer: new (
+    shape: unknown,
+    find: unknown,
+    avoid: unknown,
+  ) => { More(): boolean; Next(): void; Current(): unknown; delete(): void };
+  readonly TopAbs_ShapeEnum: { readonly TopAbs_SHELL: unknown; readonly TopAbs_SHAPE: unknown };
+  readonly BRep_Tool: { IsClosed(shape: unknown): boolean };
+}
+
 interface ReplicadModule {
   setOC(oc: unknown): void;
+  getOC(): OcctChecks;
+  readonly EdgeFinder: new () => OcctEdgeFinder;
   makeBaseBox(w: number, h: number, d: number): OcctShape3D;
   drawRoundedRectangle(w: number, h: number, r: number): OcctDrawing;
   makeCylinder(
@@ -83,6 +114,7 @@ interface ReplicadModule {
     dir: readonly [number, number, number],
   ): OcctShape3D;
   makeSphere(r: number): OcctShape3D;
+  measureVolume(shape: OcctShape3D): number;
   draw(start: readonly [number, number]): OcctDrawingPen;
   exportSTEP(shapes: ReadonlyArray<{ readonly shape: OcctShape3D; readonly name: string }>): {
     text(): Promise<string>;
@@ -134,67 +166,6 @@ function initOcctKernel(wasmUrl?: string): Promise<ReplicadModule> {
 }
 
 /**
- * Computes exact signed volume of a closed triangle mesh in mm^3.
- */
-function computeMeshVolumeAndArea(
-  positions: Float32Array,
-  indices: Uint32Array,
-): { readonly volumeMm3: number; readonly surfaceAreaMm2: number; readonly localBounds: Aabb3 } {
-  let minX = Infinity;
-  let minY = Infinity;
-  let minZ = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  let maxZ = -Infinity;
-  for (let i = 0; i < positions.length; i += 3) {
-    const x = positions[i]!;
-    const y = positions[i + 1]!;
-    const z = positions[i + 2]!;
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-    if (z < minZ) minZ = z;
-    if (z > maxZ) maxZ = z;
-  }
-  if (!Number.isFinite(minX)) {
-    minX = minY = minZ = 0;
-    maxX = maxY = maxZ = 0;
-  }
-
-  let vol6 = 0;
-  let area2 = 0;
-  for (let t = 0; t < indices.length; t += 3) {
-    const i0 = indices[t]! * 3;
-    const i1 = indices[t + 1]! * 3;
-    const i2 = indices[t + 2]! * 3;
-    const ax = positions[i0]!;
-    const ay = positions[i0 + 1]!;
-    const az = positions[i0 + 2]!;
-    const bx = positions[i1]!;
-    const by = positions[i1 + 1]!;
-    const bz = positions[i1 + 2]!;
-    const cx = positions[i2]!;
-    const cy = positions[i2 + 1]!;
-    const cz = positions[i2 + 2]!;
-    vol6 += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
-    const ux = bx - ax;
-    const uy = by - ay;
-    const uz = bz - az;
-    const vx = cx - ax;
-    const vy = cy - ay;
-    const vz = cz - az;
-    area2 += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
-  }
-
-  return {
-    volumeMm3: Math.abs(vol6) / 6,
-    surfaceAreaMm2: area2 / 2,
-    localBounds: { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] },
-  };
-}
-
-/**
  * Tessellates an OpenCASCADE B-Rep `Shape3D` (stored in T3's Y-up frame) into a watertight
  * `CompiledManifoldMesh` compatible with the WebGL2 viewport, section cuts, and DFM checks.
  */
@@ -202,14 +173,59 @@ function tessellateShapeToMesh(shape: OcctShape3D): CompiledManifoldMesh {
   const meshed = shape.mesh({ tolerance: 0.08, angularTolerance: 0.25 });
   const positions = new Float32Array(meshed.vertices);
   const indices = new Uint32Array(meshed.triangles);
-  const stats = computeMeshVolumeAndArea(positions, indices);
-  return {
-    positions,
-    indices,
-    volumeMm3: stats.volumeMm3,
-    surfaceAreaMm2: stats.surfaceAreaMm2,
-    localBounds: stats.localBounds,
-  };
+  return { positions, indices, ...measureMesh(positions, indices) };
+}
+
+/** Whether a shape is closed and sound. OpenCASCADE also hands out shapes that are not. */
+function isWhole(replicad: ReplicadModule, shape: OcctShape3D): boolean {
+  const oc = replicad.getOC();
+  const { TopAbs_SHELL, TopAbs_SHAPE } = oc.TopAbs_ShapeEnum;
+  const check = new oc.BRepCheck_Analyzer(shape.wrapped, true, false);
+  const shells = new oc.TopExp_Explorer(shape.wrapped, TopAbs_SHELL, TopAbs_SHAPE);
+  try {
+    let isClosed = shells.More();
+    for (; shells.More(); shells.Next()) isClosed &&= oc.BRep_Tool.IsClosed(shells.Current());
+    return isClosed && check.IsValid();
+  } finally {
+    shells.delete();
+    check.delete();
+  }
+}
+
+function attempt(work: () => OcctShape3D): OcctShape3D | null {
+  try {
+    return work();
+  } catch {
+    return null;
+  }
+}
+
+/** Edges that touch each other, which have to be rounded together. */
+function groupEdges(edges: ReadonlyArray<OcctEdge>): ReadonlyArray<ReadonlyArray<number>> {
+  const groups = new Map<string, Set<number>>();
+  for (const { hashCode, startPoint, endPoint } of edges) {
+    const group = new Set([hashCode]);
+    const places = [startPoint, endPoint].map(({ x, y, z }) =>
+      [x, y, z].map((value) => Math.round(value * 1e4)).join(),
+    );
+    for (const other of new Set(places.map((place) => groups.get(place)))) {
+      for (const hash of other ?? []) group.add(hash);
+      for (const [place, known] of groups) if (known === other) groups.set(place, group);
+    }
+    for (const place of places) groups.set(place, group);
+  }
+  return Array.from(new Set(groups.values()), (group) => [...group]);
+}
+
+/** How much of a size to try on edges that it does not fit. */
+const SMALLER = [1, 0.6, 0.35, 0.2];
+/** Working out what fits takes one attempt per group of edges. */
+const MAX_EDGE_GROUPS = 24;
+
+interface BrepKernel {
+  readonly replicad: ReplicadModule;
+  /** What a script asked for that did not work out, in words for its author. */
+  readonly ignored: Set<string>;
 }
 
 /**
@@ -219,13 +235,19 @@ function tessellateShapeToMesh(shape: OcctShape3D): CompiledManifoldMesh {
  */
 class BrepSolid {
   readonly shape: OcctShape3D;
+  private readonly kernel: BrepKernel;
 
-  constructor(shape: OcctShape3D) {
+  constructor(shape: OcctShape3D, kernel: BrepKernel) {
     this.shape = shape;
+    this.kernel = kernel;
+  }
+
+  private with(shape: OcctShape3D): BrepSolid {
+    return new BrepSolid(shape, this.kernel);
   }
 
   move(x: number, y = 0, z = 0): BrepSolid {
-    return new BrepSolid(this.shape.clone().translate(x, y, z));
+    return this.with(this.shape.clone().translate(x, y, z));
   }
 
   translate(x: number, y = 0, z = 0): BrepSolid {
@@ -238,11 +260,11 @@ class BrepSolid {
     if (rzDeg !== 0) s = s.rotate(rzDeg, [0, 0, 0], [0, 0, 1]);
     if (ryDeg !== 0) s = s.rotate(ryDeg, [0, 0, 0], [0, 1, 0]);
     if (rxDeg !== 0) s = s.rotate(rxDeg, [0, 0, 0], [1, 0, 0]);
-    return new BrepSolid(s);
+    return this.with(s);
   }
 
   scale(factor: number): BrepSolid {
-    return new BrepSolid(this.shape.clone().scale(factor));
+    return this.with(this.shape.clone().scale(factor));
   }
 
   add(...others: ReadonlyArray<BrepSolid>): BrepSolid {
@@ -250,7 +272,7 @@ class BrepSolid {
     for (const o of others) {
       cur = cur.fuse(o.shape);
     }
-    return new BrepSolid(cur);
+    return this.with(cur);
   }
 
   fuse(...others: ReadonlyArray<BrepSolid>): BrepSolid {
@@ -266,7 +288,7 @@ class BrepSolid {
     for (const o of others) {
       cur = cur.cut(o.shape);
     }
-    return new BrepSolid(cur);
+    return this.with(cur);
   }
 
   subtract(...others: ReadonlyArray<BrepSolid>): BrepSolid {
@@ -278,75 +300,91 @@ class BrepSolid {
     for (const o of others) {
       cur = cur.intersect(o.shape);
     }
-    return new BrepSolid(cur);
+    return this.with(cur);
   }
 
-  /**
-   * True analytic OpenCASCADE B-Rep edge filleting on arbitrary post-boolean edges!
-   */
+  /** Rounds edges, or only those that run along one axis. */
   fillet(radius: number, edgeAxis?: "x" | "y" | "z" | "all"): BrepSolid {
-    const r = Math.max(0.05, radius);
-    const s = this.shape.clone();
-    try {
-      if (edgeAxis === "x") {
-        return new BrepSolid(s.fillet(r, (e) => e.inDirection("X")));
-      }
-      if (edgeAxis === "y") {
-        return new BrepSolid(s.fillet(r, (e) => e.inDirection("Y")));
-      }
-      if (edgeAxis === "z") {
-        return new BrepSolid(s.fillet(r, (e) => e.inDirection("Z")));
-      }
-      return new BrepSolid(s.fillet(r));
-    } catch {
-      return this;
-    }
+    return this.shapeEdges("fillet", Math.max(0.05, radius), edgeAxis);
   }
 
-  /**
-   * True analytic OpenCASCADE B-Rep edge chamfering on arbitrary post-boolean edges!
-   */
+  /** Bevels edges, or only those that run along one axis. */
   chamfer(size: number, edgeAxis?: "x" | "y" | "z" | "all"): BrepSolid {
-    const c = Math.max(0.05, size);
-    const s = this.shape.clone();
-    try {
-      if (edgeAxis === "x") {
-        return new BrepSolid(s.chamfer(c, (e) => e.inDirection("X")));
+    return this.shapeEdges("chamfer", Math.max(0.05, size), edgeAxis);
+  }
+
+  /** Where a size does not fit, the edges there get a smaller one or stay as they are. */
+  private shapeEdges(
+    work: "fillet" | "chamfer",
+    size: number,
+    edgeAxis: "x" | "y" | "z" | "all" = "all",
+  ): BrepSolid {
+    const { replicad, ignored } = this.kernel;
+    const edges =
+      edgeAxis === "all"
+        ? this.shape.edges
+        : new replicad.EdgeFinder()
+            .inDirection(edgeAxis === "x" ? "X" : edgeAxis === "y" ? "Y" : "Z")
+            .find(this.shape);
+    const make = (sizes: ReadonlyMap<number, number>) =>
+      attempt(() => this.shape.clone()[work]((edge) => sizes.get(edge.hashCode) ?? null));
+    const all = make(new Map(edges.map(({ hashCode }) => [hashCode, size])));
+    if (all && (isWhole(replicad, all) || !isWhole(replicad, this.shape))) return this.with(all);
+
+    const groups = groupEdges(edges);
+    let shape = this.shape;
+    const fitting = new Map<number, number>();
+    for (const group of groups.slice(0, MAX_EDGE_GROUPS)) {
+      for (const share of SMALLER) {
+        const sizes = new Map(group.map((edge) => [edge, size * share]));
+        const own = make(sizes);
+        if (!own || !isWhole(replicad, own)) continue;
+        const together = fitting.size > 0 ? make(new Map([...fitting, ...sizes])) : own;
+        if (!together || !isWhole(replicad, together)) continue;
+        for (const [edge, fits] of sizes) fitting.set(edge, fits);
+        shape = together;
+        break;
       }
-      if (edgeAxis === "y") {
-        return new BrepSolid(s.chamfer(c, (e) => e.inDirection("Y")));
-      }
-      if (edgeAxis === "z") {
-        return new BrepSolid(s.chamfer(c, (e) => e.inDirection("Z")));
-      }
-      return new BrepSolid(s.chamfer(c));
-    } catch {
-      return this;
     }
+    const smaller = [...fitting.values()].filter((fits) => fits < size).length;
+    const left = new Set(edges.map(({ hashCode }) => hashCode)).size - fitting.size;
+    if (smaller > 0) {
+      ignored.add(
+        `cad.brep ${work}(${size}) is too large for ${smaller} edges, so it was made smaller there.`,
+      );
+    }
+    if (left > 0) {
+      ignored.add(`cad.brep ${work}(${size}) did not work on ${left} edges, so they stayed sharp.`);
+    }
+    return this.with(shape);
   }
 
   /**
    * Hollows a B-Rep solid inward by `wallMm`, opening the selected face (`top`, `bottom`, `front`, `back`).
    */
   shell(wallMm: number, openFace: "top" | "bottom" | "front" | "back" = "back"): BrepSolid {
-    const t = -Math.abs(Math.max(0.4, wallMm));
-    const s = this.shape.clone();
-    try {
-      const bb = s.boundingBox;
-      const [[, minY, minZ], [, maxY, maxZ]] = bb.bounds;
-      if (openFace === "top") {
-        return new BrepSolid(s.shell(t, (f) => f.inPlane("XZ", maxY)));
-      }
-      if (openFace === "bottom") {
-        return new BrepSolid(s.shell(t, (f) => f.inPlane("XZ", minY)));
-      }
-      if (openFace === "front") {
-        return new BrepSolid(s.shell(t, (f) => f.inPlane("XY", maxZ)));
-      }
-      return new BrepSolid(s.shell(t, (f) => f.inPlane("XY", minZ)));
-    } catch {
-      return this;
-    }
+    const { replicad, ignored } = this.kernel;
+    const wall = Math.abs(Math.max(0.4, wallMm));
+    const hollow = attempt(() => {
+      const [[, minY, minZ], [, maxY, maxZ]] = this.shape.boundingBox.bounds;
+      return this.shape
+        .clone()
+        .shell(-wall, (face) =>
+          openFace === "top"
+            ? face.inPlane("XZ", maxY)
+            : openFace === "bottom"
+              ? face.inPlane("XZ", minY)
+              : face.inPlane("XY", openFace === "front" ? maxZ : minZ),
+        );
+    });
+    // Walls thicker than the solid come out around it.
+    const isHollowed =
+      hollow &&
+      isWhole(replicad, hollow) &&
+      replicad.measureVolume(hollow) < replicad.measureVolume(this.shape);
+    if (hollow && (isHollowed || !isWhole(replicad, this.shape))) return this.with(hollow);
+    ignored.add(`cad.brep shell(${wall}) did not work on this shape, so it stayed solid.`);
+    return this;
   }
 
   alignBottom(y = 0): BrepSolid {
@@ -364,9 +402,11 @@ class BrepSolid {
 /** Draws an analytic 2D profile on the XY plane, starting at the point given to `cad.brep.sketch`. */
 class BrepSketch {
   private pen: OcctDrawingPen;
+  private readonly kernel: BrepKernel;
 
-  constructor(pen: OcctDrawingPen) {
+  constructor(pen: OcctDrawingPen, kernel: BrepKernel) {
     this.pen = pen;
+    this.kernel = kernel;
   }
 
   lineTo(x: number, y: number): BrepSketch {
@@ -408,20 +448,21 @@ class BrepSketch {
       .close()
       .sketchOnPlane(opts?.plane ?? "XY", -d / 2)
       .extrude(d);
-    const solid = new BrepSolid(raw);
+    const solid = new BrepSolid(raw, this.kernel);
     return opts?.fillet && opts.fillet > 0.08 ? solid.fillet(opts.fillet) : solid;
   }
 
   revolve(): BrepSolid {
-    return new BrepSolid(this.pen.close().sketchOnPlane("XY").revolve([0, 1, 0]));
+    return new BrepSolid(this.pen.close().sketchOnPlane("XY").revolve([0, 1, 0]), this.kernel);
   }
 }
 
-function createBrepCadApi(replicad: ReplicadModule) {
+function createBrepCadApi(kernel: BrepKernel) {
+  const { replicad } = kernel;
   const box = (size: readonly [number, number, number]): BrepSolid => {
     const [w, h, d] = size;
     const raw = replicad.makeBaseBox(w, h, d).translate(0, 0, -d / 2);
-    return new BrepSolid(raw);
+    return new BrepSolid(raw, kernel);
   };
 
   const roundedBox = (size: readonly [number, number, number], filletRadius = 2): BrepSolid => {
@@ -440,7 +481,7 @@ function createBrepCadApi(replicad: ReplicadModule) {
     const r = Math.min(Math.max(0, cornerRadius), Math.min(w, h) * 0.46);
     const drawing = replicad.drawRoundedRectangle(w, h, r);
     const raw = drawing.sketchOnPlane("XY", -d / 2).extrude(d);
-    const solid = new BrepSolid(raw);
+    const solid = new BrepSolid(raw, kernel);
     return edgeFillet > 0.08 ? solid.fillet(Math.min(edgeFillet, d * 0.42)) : solid;
   };
 
@@ -456,14 +497,14 @@ function createBrepCadApi(replicad: ReplicadModule) {
     const origin: [number, number, number] =
       opts?.axis === "x" ? [-h / 2, 0, 0] : opts?.axis === "z" ? [0, 0, -h / 2] : [0, -h / 2, 0];
     const raw = replicad.makeCylinder(r, h, origin, dir);
-    const solid = new BrepSolid(raw);
+    const solid = new BrepSolid(raw, kernel);
     return opts?.fillet && opts.fillet > 0.08
       ? solid.fillet(Math.min(opts.fillet, r * 0.4, h * 0.4))
       : solid;
   };
 
   const sphere = (radius: number): BrepSolid =>
-    new BrepSolid(replicad.makeSphere(Math.max(0.2, radius)));
+    new BrepSolid(replicad.makeSphere(Math.max(0.2, radius)), kernel);
 
   const tube = (outerR: number, innerR: number, depth: number, fillet = 0): BrepSolid => {
     const outer = cylinder(outerR, depth, { axis: "z" });
@@ -474,7 +515,8 @@ function createBrepCadApi(replicad: ReplicadModule) {
       : ring;
   };
 
-  const sketch = (startX = 0, startY = 0) => new BrepSketch(replicad.draw([startX, startY]));
+  const sketch = (startX = 0, startY = 0) =>
+    new BrepSketch(replicad.draw([startX, startY]), kernel);
 
   return {
     box,
@@ -514,167 +556,39 @@ export async function executeCadScriptWithBrepSupport(
   options?: {
     readonly engines?: Build3DEngineFiles | undefined;
     readonly paramOverrides?: Readonly<Record<string, number>> | undefined;
+    readonly onPart?: OnExactPart | undefined;
   },
 ): Promise<CompiledBuild3DResult> {
   const scriptOptions = {
     wasmUrl: options?.engines?.manifold,
     loadSandbox: options?.engines?.sandbox,
     paramOverrides: options?.paramOverrides,
+    onPart: options?.onPart,
   };
   if (!scriptUsesBrep(scriptSource)) {
     return executeCadScriptWithManifold(scriptSource, scriptOptions);
   }
   const replicad = await initOcctKernel(options?.engines?.occt);
+  const ignored = new Set<string>();
   return executeCadScriptWithManifold(scriptSource, {
     ...scriptOptions,
     brep: {
-      api: createBrepCadApi(replicad),
+      api: createBrepCadApi({ replicad, ignored }),
       handleClasses: [BrepSolid, BrepSketch],
       toMesh: brepToMesh,
+      ignored,
     },
   });
 }
 
-function buildAnalyticCutoutShape(
-  brep: ReturnType<typeof createBrepCadApi>,
-  cutout: Build3DCutout,
-): BrepSolid {
-  const [w, h, d] = cutout.size;
-  let solid: BrepSolid;
-  if (cutout.shape === "cylinder") {
-    solid = brep.cylinder(w / 2, h, { axis: "y" });
-  } else if (cutout.shape === "sphere") {
-    solid = brep.sphere(Math.max(w, h, d) / 2);
-  } else if (cutout.shape === "rounded-rect") {
-    solid = brep.roundedPlate(
-      [w, h, d],
-      cutout.cornerRadius ?? Math.min(w, h) * 0.2,
-      cutout.bevel ?? 0,
-    );
-  } else {
-    solid = brep.roundedBox([w, h, d], cutout.bevel ?? 0);
-  }
-  if (cutout.rotation) {
-    solid = solid.rotate(cutout.rotation[0], cutout.rotation[1], cutout.rotation[2]);
-  }
-  return solid.move(cutout.position[0], cutout.position[1], cutout.position[2]);
-}
-
-function buildAnalyticPartShape(
-  brep: ReturnType<typeof createBrepCadApi>,
-  part: Build3DPart,
-): BrepSolid {
-  const [w, h, d] = part.size;
-  let solid: BrepSolid;
-  switch (part.shape) {
-    case "cylinder":
-      solid = brep.cylinder(w / 2, h, { axis: "y", fillet: part.bevel ?? 0 });
-      break;
-    case "tube":
-      solid = brep.tube(w / 2, part.innerRadius ?? w * 0.25, d, part.bevel ?? 0);
-      break;
-    case "sphere":
-      solid = brep.sphere(Math.max(w, h, d) / 2);
-      break;
-    case "rounded-rect":
-      solid = brep.roundedPlate(
-        [w, h, d],
-        part.cornerRadius ?? Math.min(w, h) * 0.14,
-        part.bevel ?? 0,
-      );
-      break;
-    case "extrude":
-      if (part.points && part.points.length >= 3) {
-        const p0 = part.points[0]!;
-        let sk = brep.sketch(p0[0], p0[1]);
-        for (let i = 1; i < part.points.length; i += 1) {
-          const pt = part.points[i]!;
-          sk = sk.lineTo(pt[0], pt[1]);
-        }
-        solid = sk.extrude(d, { fillet: part.bevel ?? 0 });
-      } else {
-        solid = brep.roundedBox([w, h, d], part.bevel ?? 0);
-      }
-      break;
-    case "box":
-    default:
-      solid = brep.roundedBox([w, h, d], part.bevel ?? 0);
-      break;
-  }
-
-  if (part.cutouts && part.cutouts.length > 0) {
-    for (const c of part.cutouts) {
-      const cutSolid = buildAnalyticCutoutShape(brep, c);
-      if (c.op === "union") solid = solid.add(cutSolid);
-      else if (c.op === "intersect") solid = solid.intersect(cutSolid);
-      else solid = solid.cut(cutSolid);
-    }
-  }
-  return solid;
-}
-
-/**
- * Exports an analytic ISO 10303-21 B-Rep `.step` file via OpenCASCADE with true smooth
- * `CYLINDRICAL_SURFACE` / `TOROIDAL_SURFACE` / `PLANE` / `B_SPLINE_SURFACE` entities (Z-up, mm).
- * When a `cadScript` with `cad.brep` calls is provided, exports the exact live B-Rep solids directly!
- */
-export async function exportBuild3DToAnalyticSTEP(
-  input: {
-    readonly spec: Build3DSpec;
-    readonly cadScript?: string | undefined;
-    readonly paramOverrides?: Readonly<Record<string, number>> | undefined;
-  },
-  options?: { readonly engines?: Build3DEngineFiles | undefined },
-): Promise<{ readonly stepText: string; readonly analyticShapeCount: number }> {
-  const replicad = await initOcctKernel(options?.engines?.occt);
-  const brep = createBrepCadApi(replicad);
-  const shapesToExport: Array<{ readonly shape: OcctShape3D; readonly name: string }> = [];
-
-  // 1. If the model came from a `cad.brep` script, capture the exact live analytic OpenCASCADE shapes in a single pass!
-  if (input.cadScript && scriptUsesBrep(input.cadScript)) {
-    await executeCadScriptWithManifold(input.cadScript, {
-      wasmUrl: options?.engines?.manifold,
-      loadSandbox: options?.engines?.sandbox,
-      paramOverrides: input.paramOverrides,
-      brep: {
-        api: brep,
-        handleClasses: [BrepSolid, BrepSketch],
-        toMesh: brepToMesh,
-        onPart: (solid, { name, pos, rot }) => {
-          let placed = solid as BrepSolid;
-          if (rot) placed = placed.rotate(rot[0], rot[1], rot[2]);
-          if (pos) placed = placed.move(pos[0], pos[1], pos[2]);
-          // Rotate T3 Y-up -> standard CAD Z-up (+90 deg around X)
-          const zUp = placed.shape.clone().rotate(90, [0, 0, 0], [1, 0, 0]);
-          shapesToExport.push({ shape: zUp, name });
-        },
-      },
-    });
-  }
-
-  // 2. For declarative or pure-Manifold assemblies, reconstruct analytic OpenCASCADE B-Rep solids!
-  if (shapesToExport.length === 0) {
-    const worldMap = resolveSpecWorldTransforms(input.spec);
-    for (const part of input.spec.parts) {
-      let solid = buildAnalyticPartShape(brep, part);
-      const world = worldMap.get(part.id);
-      if (part.rotation) {
-        solid = solid.rotate(part.rotation[0], part.rotation[1], part.rotation[2]);
-      }
-      const pos = world
-        ? ([
-            (world.worldAabb.min[0] + world.worldAabb.max[0]) / 2,
-            (world.worldAabb.min[1] + world.worldAabb.max[1]) / 2,
-            (world.worldAabb.min[2] + world.worldAabb.max[2]) / 2,
-          ] as const)
-        : part.position;
-      solid = solid.move(pos[0], pos[1], pos[2]);
-      const zUp = solid.shape.clone().rotate(90, [0, 0, 0], [1, 0, 0]);
-      shapesToExport.push({ shape: zUp, name: part.name });
-    }
-  }
-
-  const blob = replicad.exportSTEP(shapesToExport);
-  const stepText = await blob.text();
-  return { stepText, analyticShapeCount: shapesToExport.length };
+/** Writes a `cad.brep` solid the way OpenCASCADE keeps it, around `origin` and with Z up. */
+export async function writeBrepSolidAsStep(
+  solid: unknown,
+  [x, y, z]: readonly [number, number, number],
+  engines?: Build3DEngineFiles,
+): Promise<string | null> {
+  if (!(solid instanceof BrepSolid)) return null;
+  const replicad = await initOcctKernel(engines?.occt);
+  const shape = solid.shape.clone().translate(-x, -y, -z).rotate(90, [0, 0, 0], [1, 0, 0]);
+  return replicad.exportSTEP([{ shape, name: "part" }]).text();
 }

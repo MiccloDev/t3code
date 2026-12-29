@@ -1,5 +1,8 @@
+import { RegistryProvider } from "@effect/atom-react";
+import type { DesktopBridge } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { render } from "../../../test/render";
+import { page } from "vite-plus/test/browser";
+import { render, stubGlobal } from "../../../test/render";
 import "../../index.css";
 import { Build3DPanel } from "./Build3DPanel";
 import { buildAssemblyScene, compileBuild3DModelAsync } from "./build3dGeometry";
@@ -48,9 +51,11 @@ async function openSample(name: string) {
   await using setup = new AsyncDisposableStack();
   const screen = setup.use(
     await render(
-      <div className="h-screen w-full">
-        <Build3DPanel revisions={[]} isAgentWorking={false} />
-      </div>,
+      <RegistryProvider>
+        <div className="h-screen w-full">
+          <Build3DPanel revisions={[]} isAgentWorking={false} />
+        </div>
+      </RegistryProvider>,
     ),
   );
   const click = (label: string) => screen.getByRole("button", { name: label, exact: true }).click();
@@ -127,8 +132,35 @@ it("plays a CAD build's print layer by layer, draws it and offers its files in B
   await expect.element(screen.getByRole("img", { name: /Blueprint/ })).toBeVisible();
   await click("Download");
   await expect
-    .element(screen.getByRole("menuitem", { name: "G-Code (.gcode)", exact: true }))
+    .element(screen.getByRole("menuitem", { name: "STEP (.step)", exact: true }))
     .toBeVisible();
+});
+
+it("opens the print plate in the slicer that was used last, and says when it does not start", async () => {
+  const open = vi.fn<NonNullable<DesktopBridge["slicers"]>["open"]>().mockResolvedValue(true);
+  const slicers = { find: async () => ["bambu-studio", "orca-slicer"], open };
+  using _bridge = stubGlobal("desktopBridge", { slicers });
+  await using panel = await openSample("Load sample: Pocket Cassette Player");
+  const { screen, click } = panel;
+  await click("Build it");
+  await click("Print plate");
+  await expect
+    .element(screen.getByRole("button", { name: "Open in Bambu Studio", exact: true }))
+    .toBeVisible();
+  await click("Choose slicer");
+  await page.getByRole("menuitem", { name: "OrcaSlicer", exact: true }).click();
+  await expect
+    .element(screen.getByRole("status"))
+    .toMatchTextContent("Sent mixtape-c60-plate-1.3mf to OrcaSlicer");
+  expect(open).toHaveBeenCalledExactlyOnceWith({
+    slicer: "orca-slicer",
+    name: "mixtape-c60-plate-1",
+    model: expect.any(Uint8Array),
+  });
+
+  open.mockResolvedValue(false);
+  await click("Open in OrcaSlicer");
+  await expect.element(screen.getByRole("status")).toMatchTextContent("OrcaSlicer did not start");
 });
 
 it("compiles and renders lazy OpenCASCADE B-Rep cad.brep builds with analytic edge fillets and GPU Photo Render", async () => {

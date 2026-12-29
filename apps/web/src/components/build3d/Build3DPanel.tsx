@@ -44,6 +44,7 @@ import { downloadBlob } from "./build3dExporters";
 import {
   checkBuild3DModelAsync,
   compileBuild3DModelAsync,
+  resizeMeshes,
   type OverhangSummary,
   type PartStressSummary,
   type StressLoadDirection,
@@ -351,10 +352,18 @@ export function Build3DPanel(props: Build3DPanelProps) {
   const editCad = (change: Partial<Omit<CadEdits, "buildKey">>) =>
     setStoredCadEdits({ ...cadEdits, ...change, buildKey });
   const activeCadScript = cadEdits.script ?? baseCadScript;
+  // A described part is built again at an edited size, which keeps its corners and holes round.
+  const sizedJsonSpec = activeJsonSpec && {
+    ...activeJsonSpec,
+    parts: activeJsonSpec.parts.map((part) => {
+      const size = partOverrides[part.id]?.size;
+      return size ? { ...part, size } : part;
+    }),
+  };
   const activeSource: Build3DSource | null =
     activeCadScript !== null
       ? { kind: "cad", cadScript: activeCadScript, paramOverrides: cadEdits.params }
-      : activeJsonSpec && { kind: "json", spec: activeJsonSpec };
+      : sizedJsonSpec && { kind: "json", spec: sizedJsonSpec };
   // Every chat update parses the builds into new objects, so only their content tells them apart.
   const sourceKey = JSON.stringify(activeSource);
 
@@ -416,18 +425,6 @@ export function Build3DPanel(props: Build3DPanelProps) {
 
   const hasPartOverrides = Object.keys(partOverrides).length > 0;
 
-  // Keep Manifold compiled meshes for every part whose size override did not alter local geometry.
-  const effectiveCompiledMeshes =
-    shownModel && shownModel.meshesByPartId.size > 0
-      ? hasPartOverrides
-        ? new Map(
-            Array.from(shownModel.meshesByPartId.entries()).filter(
-              ([partId]) => partOverrides[partId]?.size === undefined,
-            ),
-          )
-        : shownModel.meshesByPartId
-      : null;
-
   const spec: Build3DSpec | null =
     baseSpec && hasPartOverrides
       ? {
@@ -447,6 +444,12 @@ export function Build3DPanel(props: Build3DPanelProps) {
           }),
         }
       : baseSpec;
+  const compiledMeshes =
+    shownModel && spec && shownModel.meshesByPartId.size > 0
+      ? hasPartOverrides
+        ? resizeMeshes(shownModel, spec)
+        : shownModel.meshesByPartId
+      : null;
 
   const updateStoredOverrides = (
     updater: (
@@ -691,7 +694,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
     <Build3DViewport
       key="viewport"
       spec={spec ?? STAND_IN_SPEC}
-      compiledMeshes={effectiveCompiledMeshes}
+      compiledMeshes={compiledMeshes}
       exactOverlaps={exactOverlaps}
       massProperties={massProperties}
       clearanceReport={clearanceReport}
@@ -960,7 +963,7 @@ export function Build3DPanel(props: Build3DPanelProps) {
       {activeTab === "build" ? (
         <Build3DBuildTab
           spec={spec}
-          compiledMeshes={effectiveCompiledMeshes}
+          compiledMeshes={compiledMeshes}
           exactOverlaps={exactOverlaps}
           massProperties={massProperties}
           clearanceReport={clearanceReport}

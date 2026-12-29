@@ -1,4 +1,5 @@
 import sandboxWasmUrl from "@jitl/quickjs-wasmfile-release-sync/wasm?url";
+import type { Build3DSpec } from "@t3tools/shared/build3d";
 import {
   checkBuild3DModel,
   compileBuild3DModel,
@@ -7,7 +8,8 @@ import {
   type Build3DSource,
   type CompiledBuild3DModel,
 } from "@t3tools/shared/build3dAssembly";
-import { exportBuild3DToAnalyticSTEP } from "@t3tools/shared/build3dOcct";
+import { exportBuild3DToDxf } from "@t3tools/shared/build3dDxf";
+import { exportBuild3DToStep } from "@t3tools/shared/build3dStep";
 import manifoldWasmUrl from "manifold-3d/manifold.wasm?url";
 import occtWasmUrl from "replicad-opencascadejs/wasm?url";
 
@@ -15,14 +17,17 @@ export type Build3DWorkerTask =
   | { readonly kind: "compile"; readonly source: Build3DSource }
   | { readonly kind: "check"; readonly model: CompiledBuild3DModel }
   | {
-      readonly kind: "step";
-      readonly input: Parameters<typeof exportBuild3DToAnalyticSTEP>[0];
+      readonly kind: "export";
+      readonly format: "step" | "dxf";
+      readonly source: Build3DSource;
+      readonly spec: Build3DSpec;
+      readonly savedAt: string;
     };
 
 export interface Build3DWorkerResults {
   readonly compile: CompiledBuild3DModel;
   readonly check: Build3DChecks;
-  readonly step: Awaited<ReturnType<typeof exportBuild3DToAnalyticSTEP>>;
+  readonly export: { readonly text: string; readonly leftOut: ReadonlyArray<string> };
 }
 
 export type Build3DWorkerResponse =
@@ -55,8 +60,10 @@ async function run(
       return compileBuild3DModel(task.source, engines);
     case "check":
       return checkBuild3DModel(task.model, engines);
-    case "step":
-      return exportBuild3DToAnalyticSTEP(task.input, { engines });
+    case "export":
+      return task.format === "dxf"
+        ? exportBuild3DToDxf(task, engines)
+        : exportBuild3DToStep(task, engines);
   }
 }
 

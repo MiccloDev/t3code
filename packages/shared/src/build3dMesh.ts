@@ -1,3 +1,5 @@
+import type { Aabb3 } from "./build3d.ts";
+
 const WELD_PER_MM = 200;
 
 export interface WeldedVertices {
@@ -45,6 +47,129 @@ export function weldVertices(positions: ArrayLike<number>): WeldedVertices {
     places[vertex] = place;
   }
   return { places, vertexAt: vertexAt.slice(0, count) };
+}
+
+/** The volume, surface and box of a mesh without gaps. */
+export function measureMesh(
+  positions: Float32Array,
+  indices: Uint32Array,
+): { readonly volumeMm3: number; readonly surfaceAreaMm2: number; readonly localBounds: Aabb3 } {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i]!;
+    const y = positions[i + 1]!;
+    const z = positions[i + 2]!;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  if (!Number.isFinite(minX)) {
+    minX = minY = minZ = 0;
+    maxX = maxY = maxZ = 0;
+  }
+
+  let vol6 = 0;
+  let area2 = 0;
+  for (let t = 0; t < indices.length; t += 3) {
+    const i0 = indices[t]! * 3;
+    const i1 = indices[t + 1]! * 3;
+    const i2 = indices[t + 2]! * 3;
+    const ax = positions[i0]!;
+    const ay = positions[i0 + 1]!;
+    const az = positions[i0 + 2]!;
+    const bx = positions[i1]!;
+    const by = positions[i1 + 1]!;
+    const bz = positions[i1 + 2]!;
+    const cx = positions[i2]!;
+    const cy = positions[i2 + 1]!;
+    const cz = positions[i2 + 2]!;
+    vol6 += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+    const ux = bx - ax;
+    const uy = by - ay;
+    const uz = bz - az;
+    const vx = cx - ax;
+    const vy = cy - ay;
+    const vz = cz - az;
+    area2 += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+  }
+
+  return {
+    volumeMm3: Math.abs(vol6) / 6,
+    surfaceAreaMm2: area2 / 2,
+    localBounds: { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] },
+  };
+}
+
+export type Point3 = readonly [number, number, number];
+
+/** Builds have Y up, and files for other programs have Z up. */
+export const zUp = ([x, y, z]: Point3): Point3 => [x, -z, y];
+
+/** The corner after this one in the same triangle. */
+export const nextCorner = (corner: number) => (corner % 3 === 2 ? corner - 2 : corner + 1);
+export const triangleOf = (corner: number) => Math.floor(corner / 3);
+
+/** The mesh edge that runs the other way next to each one, or null when a mesh is not closed. */
+export function pairEdges(corners: Uint32Array, vertexCount: number): Int32Array | null {
+  const open = new Map<number, number>();
+  const twins = new Int32Array(corners.length);
+  for (let corner = 0; corner < corners.length; corner += 1) {
+    const from = corners[corner]!;
+    const to = corners[nextCorner(corner)]!;
+    const twin = open.get(to * vertexCount + from);
+    if (twin !== undefined) {
+      twins[corner] = twin;
+      twins[twin] = corner;
+      open.delete(to * vertexCount + from);
+    } else if (open.has(from * vertexCount + to)) {
+      return null;
+    } else {
+      open.set(from * vertexCount + to, corner);
+    }
+  }
+  return open.size === 0 ? twins : null;
+}
+
+export interface ClosedMesh {
+  readonly points: ReadonlyArray<Point3>;
+  /** Three per triangle, counterclockwise as seen from outside. */
+  readonly corners: Uint32Array;
+  /** Where the edge that starts at each corner starts in the triangle on its other side. */
+  readonly twins: Int32Array;
+}
+
+/** Joins triangles into a surface without any gaps, or returns null if it has some. */
+export function closeMesh(
+  points: ReadonlyArray<Point3>,
+  indices: ArrayLike<number>,
+): ClosedMesh | null {
+  const corners = Uint32Array.from(indices);
+  const twins = pairEdges(corners, points.length);
+  if (twins) return { points, corners, twins };
+  // Meshes from OpenCASCADE repeat the vertices along every edge.
+  const { places, vertexAt } = weldVertices(points.flat());
+  const joined: number[] = [];
+  for (let at = 0; at < corners.length; at += 3) {
+    const [a, b, c] = [places[corners[at]!]!, places[corners[at + 1]!]!, places[corners[at + 2]!]!];
+    if (a !== b && b !== c && c !== a) joined.push(a, b, c);
+  }
+  const welded = Uint32Array.from(joined);
+  const weldedTwins = pairEdges(welded, vertexAt.length);
+  return (
+    weldedTwins && {
+      points: Array.from(vertexAt, (vertex) => points[vertex]!),
+      corners: welded,
+      twins: weldedTwins,
+    }
+  );
 }
 
 export interface JoinedTriangles {

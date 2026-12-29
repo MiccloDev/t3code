@@ -70,7 +70,7 @@ return {
       "2x 3.5mm TRS stereo panel jacks + 1x USB-C receptacle",
       "1.3 in monochrome OLED + rotary encoder + 3mm green LED",
     ],
-    notes: "Built with true OpenCASCADE analytic B-Rep fillets: click STEP (Analytic B-Rep) in Build it to export smooth CYLINDRICAL_SURFACE and TOROIDAL_SURFACE NURBS geometry for Fusion 360 / CAM.",
+    notes: "Built from exact surfaces: download it as a STEP file in Build it to get true cylinders and fillets in Fusion 360 and other CAD programs.",
     steps: [
       { title: "CNC machine aluminum unibody", detail: "Mill outer profile, dial bore, OLED pocket, and analytic edge fillets; bead-blast and clear-anodize.", partIds: ["unibody", "feet"] },
       { title: "Mount I/O ports & OLED display", detail: "Seat both 3.5mm TRS jacks, rear USB-C port, OLED panel, sapphire cover lens, and 48V status LED.", partIds: ["jack-l", "jack-r", "usbc", "oled-panel", "oled-lens", "status-led"] },
