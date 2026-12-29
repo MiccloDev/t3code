@@ -634,6 +634,17 @@ describe("V2 thread find", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("searches a database that a newer version has already updated", () =>
+    Effect.gen(function* () {
+      const projection = yield* setup;
+      const sql = yield* SqlClient.SqlClient;
+      // Two versions can take turns on one T3 home. Newer ones drop this index for good.
+      yield* sql`DROP INDEX idx_orch_events_stream_sequence`;
+      yield* putItems([item("one", 1, "needle")]);
+      assert.equal((yield* projection.searchThread({ threadId, query: "needle" })).totalMatches, 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("invalidates cached counts when streamed text changes or a run rolls back", () =>
     Effect.gen(function* () {
       const projection = yield* setup;
